@@ -121,6 +121,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
 struct Job {
     job_number: u32,
     pid: u32,
+    child: std::process::Child,
     command_str: String,
     status: String,
 }
@@ -316,9 +317,24 @@ fn main() {
                 }
             }
             "jobs" => {
-                let total_jobs = background_jobs.len();
+                for job in &mut background_jobs {}
 
-                for (index, job) in background_jobs.iter().enumerate() {
+                let total_jobs = background_jobs.len();
+                let mut indices_to_remove = Vec::new();
+
+                for (index, job) in background_jobs.iter_mut().enumerate() {
+                    if let Ok(Some(_status)) = job.child.try_wait() {
+                        job.status = "Done".to_string();
+                        if job.command_str.ends_with(" &") {
+                            job.command_str =
+                                job.command_str[..job.command_str.len() - 2].to_string();
+                        } else if job.command_str.ends_with('&') {
+                            job.command_str =
+                                job.command_str[..job.command_str.len() - 1].to_string();
+                        }
+                        indices_to_remove.push(index);
+                    }
+
                     let marker = if index == total_jobs - 1 {
                         '+'
                     } else if index == total_jobs - 2 {
@@ -334,6 +350,10 @@ fn main() {
                     ) {
                         let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                     }
+                }
+
+                for &index in indices_to_remove.iter().rev() {
+                    background_jobs.remove(index);
                 }
             }
             _ => {
@@ -375,6 +395,7 @@ fn main() {
                                 background_jobs.push(Job {
                                     job_number: next_job_number,
                                     pid,
+                                    child: process,
                                     command_str: raw_input_trimmed.clone(),
                                     status: "Running".to_string(),
                                 });
