@@ -126,12 +126,49 @@ struct Job {
     status: String,
 }
 
+fn reap_background_jobs(background_jobs: &mut Vec<Job>, print_done: bool) {
+    let mut indices_to_remove = Vec::new();
+
+    for (index, job) in background_jobs.iter_mut().enumerate() {
+        if let Ok(Some(_status)) = job.child.try_wait() {
+            job.status = "Done".to_string();
+            if job.command_str.ends_with(" &") {
+                job.command_str = job.command_str[..job.command_str.len() - 2].to_string();
+            } else if job.command_str.ends_with('&') {
+                job.command_str = job.command_str[..job.command_str.len() - 1].to_string();
+            }
+            indices_to_remove.push(index);
+        }
+    }
+
+    if print_done && !indices_to_remove.is_empty() {
+        let total_jobs = background_jobs.len();
+        for &index in &indices_to_remove {
+            let job = &background_jobs[index];
+            let marker = if index == total_jobs - 1 {
+                '+'
+            } else if index == total_jobs - 2 {
+                '-'
+            } else {
+                ' '
+            };
+            println!("[{}]{}  {:<24}{}", job.job_number, marker, job.status, job.command_str);
+        }
+    }
+
+    for &index in indices_to_remove.iter().rev() {
+        background_jobs.remove(index);
+    }
+}
+
 fn main() {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
     let mut next_job_number = 1;
     let mut background_jobs: Vec<Job> = Vec::new();
 
     loop {
+        reap_background_jobs(&mut background_jobs, true);
+
         print!("$ ");
         let _ = io::stdout().flush();
 
@@ -317,24 +354,10 @@ fn main() {
                 }
             }
             "jobs" => {
-                for job in &mut background_jobs {}
+                reap_background_jobs(&mut background_jobs, true);
 
                 let total_jobs = background_jobs.len();
-                let mut indices_to_remove = Vec::new();
-
-                for (index, job) in background_jobs.iter_mut().enumerate() {
-                    if let Ok(Some(_status)) = job.child.try_wait() {
-                        job.status = "Done".to_string();
-                        if job.command_str.ends_with(" &") {
-                            job.command_str =
-                                job.command_str[..job.command_str.len() - 2].to_string();
-                        } else if job.command_str.ends_with('&') {
-                            job.command_str =
-                                job.command_str[..job.command_str.len() - 1].to_string();
-                        }
-                        indices_to_remove.push(index);
-                    }
-
+                for (index, job) in background_jobs.iter().enumerate() {
                     let marker = if index == total_jobs - 1 {
                         '+'
                     } else if index == total_jobs - 2 {
@@ -350,10 +373,6 @@ fn main() {
                     ) {
                         let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                     }
-                }
-
-                for &index in indices_to_remove.iter().rev() {
-                    background_jobs.remove(index);
                 }
             }
             _ => {
