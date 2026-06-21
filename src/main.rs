@@ -140,6 +140,7 @@ fn main() {
         let mut redirect_stdout_file = None;
         let mut redirect_stderr_file = None;
         let mut append_stdout = false;
+        let mut append_stderr = false;
 
         if let Some(pos) = args.iter().position(|x| x == ">>" || x == "1>>") {
             if pos + 1 < args.len() {
@@ -157,7 +158,6 @@ fn main() {
                 if pos + 1 < args.len() {
                     redirect_stdout_file = Some(args.remove(pos + 1));
                     args.remove(pos);
-                    append_stdout = false;
                 } else {
                     eprintln!("syntax error near unexpected token `newline'");
                     continue;
@@ -165,13 +165,26 @@ fn main() {
             }
         }
 
-        if let Some(pos) = args.iter().position(|x| x == "2>") {
+        if let Some(pos) = args.iter().position(|x| x == "2>>") {
             if pos + 1 < args.len() {
                 redirect_stderr_file = Some(args.remove(pos + 1));
                 args.remove(pos);
+                append_stderr = true;
             } else {
                 eprintln!("syntax error near unexpected token `newline'");
                 continue;
+            }
+        }
+
+        if !append_stderr {
+            if let Some(pos) = args.iter().position(|x| x == "2>") {
+                if pos + 1 < args.len() {
+                    redirect_stderr_file = Some(args.remove(pos + 1));
+                    args.remove(pos);
+                } else {
+                    eprintln!("syntax error near unexpected token `newline'");
+                    continue;
+                }
             }
         }
 
@@ -191,6 +204,15 @@ fn main() {
                 .open(path)
         };
 
+        let open_stderr_file = |path: &str| {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(append_stderr)
+                .truncate(!append_stderr)
+                .open(path)
+        };
+
         let mut stdout_writer: Box<dyn Write> = match &redirect_stdout_file {
             Some(path) => match open_stdout_file(path) {
                 Ok(file) => Box::new(file),
@@ -203,7 +225,7 @@ fn main() {
         };
 
         let mut stderr_writer: Box<dyn Write> = match &redirect_stderr_file {
-            Some(path) => match File::create(path) {
+            Some(path) => match open_stderr_file(path) {
                 Ok(file) => Box::new(file),
                 Err(e) => {
                     eprintln!("{}: {}", path, e);
@@ -287,7 +309,7 @@ fn main() {
                     }
 
                     if let Some(ref file_path) = redirect_stderr_file {
-                        match File::create(file_path) {
+                        match open_stderr_file(file_path) {
                             Ok(file) => {
                                 child.stderr(Stdio::from(file));
                             }
