@@ -1,5 +1,5 @@
 use std::env;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -120,7 +120,6 @@ fn parse_arguments(input: &str) -> Vec<String> {
 
 struct Job {
     job_number: u32,
-    pid: u32,
     child: std::process::Child,
     command_str: String,
     status: String,
@@ -163,7 +162,6 @@ fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
 
 fn main() {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
-    let mut next_job_number = 1;
     let mut background_jobs: Vec<Job> = Vec::new();
 
     loop {
@@ -422,20 +420,27 @@ fn main() {
                     }
 
                     if is_background {
+                        let assigned_job_number = if background_jobs.is_empty() {
+                            1
+                        } else {
+                            background_jobs
+                                .iter()
+                                .map(|j| j.job_number)
+                                .max()
+                                .unwrap_or(0) + 1
+                        };
+
                         match child.spawn() {
                             Ok(process) => {
                                 let pid = process.id();
-                                println!("[{}] {}", next_job_number, pid);
+                                println!("[{}] {}", assigned_job_number, pid);
 
                                 background_jobs.push(Job {
-                                    job_number: next_job_number,
-                                    pid,
+                                    job_number: assigned_job_number,
                                     child: process,
                                     command_str: raw_input_trimmed.clone(),
                                     status: "Running".to_string(),
                                 });
-
-                                next_job_number += 1;
                             }
                             Err(e) => {
                                 let _ = writeln!(
