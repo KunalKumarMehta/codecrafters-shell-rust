@@ -126,7 +126,7 @@ struct Job {
     status: String,
 }
 
-fn reap_background_jobs(background_jobs: &mut Vec<Job>, print_done: bool) {
+fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
     let mut indices_to_remove = Vec::new();
 
     for (index, job) in background_jobs.iter_mut().enumerate() {
@@ -141,7 +141,7 @@ fn reap_background_jobs(background_jobs: &mut Vec<Job>, print_done: bool) {
         }
     }
 
-    if print_done && !indices_to_remove.is_empty() {
+    if !indices_to_remove.is_empty() {
         let total_jobs = background_jobs.len();
         for &index in &indices_to_remove {
             let job = &background_jobs[index];
@@ -167,7 +167,7 @@ fn main() {
     let mut background_jobs: Vec<Job> = Vec::new();
 
     loop {
-        reap_background_jobs(&mut background_jobs, true);
+        automatic_prompt_reap(&mut background_jobs);
 
         print!("$ ");
         let _ = io::stdout().flush();
@@ -354,7 +354,19 @@ fn main() {
                 }
             }
             "jobs" => {
-                reap_background_jobs(&mut background_jobs, true);
+                let mut indices_to_remove = Vec::new();
+
+                for (index, job) in background_jobs.iter_mut().enumerate() {
+                    if let Ok(Some(_status)) = job.child.try_wait() {
+                        job.status = "Done".to_string();
+                        if job.command_str.ends_with(" &") {
+                            job.command_str = job.command_str[..job.command_str.len() - 2].to_string();
+                        } else if job.command_str.ends_with('&') {
+                            job.command_str = job.command_str[..job.command_str.len() - 1].to_string();
+                        }
+                        indices_to_remove.push(index);
+                    }
+                }
 
                 let total_jobs = background_jobs.len();
                 for (index, job) in background_jobs.iter().enumerate() {
@@ -373,6 +385,10 @@ fn main() {
                     ) {
                         let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                     }
+                }
+
+                for &index in indices_to_remove.iter().rev() {
+                    background_jobs.remove(index);
                 }
             }
             _ => {
