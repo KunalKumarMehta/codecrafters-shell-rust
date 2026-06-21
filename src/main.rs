@@ -8,6 +8,13 @@ fn main() {
 
         let mut command = String::new();
         io::stdin().read_line(&mut command).unwrap();
-        println!("{}: command not found", command.trim());
+
+        let trimmed_command = command.trim();
+
+        if trimmed_command == "exit 0" {
+            break;
+        } else {
+            println!("{}: command not found", trimmed_command);
+        }
     }
 }
