@@ -119,7 +119,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
 }
 
 fn main() {
-    let builtins = ["exit", "echo", "type", "pwd", "cd"];
+    let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
 
     loop {
         print!("$ ");
@@ -290,6 +290,8 @@ fn main() {
                     let _ = writeln!(stderr_writer, "cd: {}: No such file or directory", target_dir);
                 }
             }
+
+            "jobs" => {}
             _ => {
                 if let Some(path) = find_in_path(command) {
                     let mut child = Command::new(path);
