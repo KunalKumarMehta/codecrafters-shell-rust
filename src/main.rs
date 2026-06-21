@@ -43,6 +43,8 @@ fn main() {
                 }
             }
         }
+    }
+}
 fn find_in_path(command: &str) -> Option<String> {
     if let Ok(path_env) = env::var("PATH") {
         for path_dir in env::split_paths(&path_env) {
