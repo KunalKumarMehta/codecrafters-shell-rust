@@ -459,7 +459,7 @@ fn main() {
 
                             match right_builder.spawn() {
                                 Ok(mut right_child) => {
-                                    if let Some(right_stdin) = right_child.stdin.take() {
+                                    if let Some(mut right_stdin) = right_child.stdin.take() {
                                         execute_builtin_to_writer(
                                             left_cmd,
                                             left_cmd_args,
