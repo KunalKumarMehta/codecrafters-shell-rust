@@ -1,48 +1,84 @@
-use anyhow::anyhow;
-use strum::{Display, EnumIs, EnumTryAs};
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
 
-#[derive(Debug, PartialEq, EnumIs, EnumTryAs, Display)]
-pub enum Cmd {
-    Echo(Command),
-    Exit(u8),
-    Type(Command),
-    Exec(Command),
-    Unknown(Command),
-}
-
-impl Cmd {
-    pub fn try_as_command(&self) -> anyhow::Result<Command> {
-        match self {
-            Cmd::Exit(_) => Err(anyhow!("exit cmd cannot be converted to a generic Command")),
-            Cmd::Echo(cmd) | Cmd::Type(cmd) | Cmd::Exec(cmd) | Cmd::Unknown(cmd) => Ok(cmd.clone()),
+fn find_in_path(command: &str) -> Option<PathBuf> {
+    if let Ok(path_env) = env::var("PATH") {
+        for dir in env::split_paths(&path_env) {
+            let full_path = dir.join(command);
+            if full_path.is_file() {
+                if let Ok(metadata) = fs::metadata(&full_path) {
+                    if metadata.permissions().mode() & 0o111 != 0 {
+                        return Some(full_path);
+                    }
+                }
+            }
         }
     }
+    None
 }
 
-#[derive(Debug, PartialEq, Clone)]
-pub struct Command {
-    pub name: String,
-    pub path: Option<String>,
-    pub args: Vec<String>,
-}
+fn main() {
+    let builtins = ["exit", "echo", "type"];
 
-impl Command {
-    pub fn new(name: &str, path: Option<String>, args: Vec<String>) -> Self {
-        Self {
-            name: name.to_owned(),
-            path,
-            args,
+    loop {
+        print!("$ ");
+        io::stdout().flush().unwrap();
+
+        let mut input = String::new();
+        match io::stdin().read_line(&mut input) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => continue,
         }
-    }
 
-    pub fn run(&self) -> anyhow::Result<()> {
-        let program = self.path.as_ref().unwrap_or(&self.name);
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
 
-        let mut child = std::process::Command::new(program)
-            .args(&self.args)
-            .spawn()?;
-        
-        child.wait()?;
-        Ok(())
+        let args: Vec<&str> = trimmed.split_whitespace().collect();
+        let command = args[0];
+
+        match command {
+            "exit" => {
+                std::process::exit(0);
+            }
+            "echo" => {
+                println!("{}", args[1..].join(" "));
+            }
+            "type" => {
+                if args.len() < 2 {
+                    continue;
+                }
+                let cmd_to_check = args[1];
+                if builtins.contains(&cmd_to_check) {
+                    println!("{} is a shell builtin", cmd_to_check);
+                } else if let Some(path) = find_in_path(cmd_to_check) {
+                    println!("{} is {}", cmd_to_check, path.display());
+                } else {
+                    println!("{}: not found", cmd_to_check);
+                }
+            }
+            _ => {
+                if let Some(_) = find_in_path(command) {
+                    let mut child = Command::new(command);
+                    
+                    if args.len() > 1 {
+                        child.args(&args[1..]);
+                    }
+
+                    match child.status() {
+                        Ok(_) => {}
+                        Err(e) => println!("Error executing {}: {}", command, e),
+                    }
+                } else {
+                    println!("{}: command not found", command);
+                }
+            }
+        }
     }
 }
