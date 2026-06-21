@@ -15,6 +15,7 @@ fn main() {
             break;
         }else if command.starts_with("echo ") {
             println!("{}", &command[5..]);
+            continue;
         } else {
             println!("{}: command not found", trimmed_command);
         }
