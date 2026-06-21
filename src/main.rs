@@ -1,10 +1,10 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::process::Command;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 fn find_in_path(command: &str) -> Option<PathBuf> {
     let path_env = env::var_os("PATH")?;
@@ -132,7 +132,22 @@ fn main() {
             Err(_) => continue,
         }
 
-        let args = parse_arguments(input.trim());
+        let mut args = parse_arguments(input.trim());
+        if args.is_empty() {
+            continue;
+        }
+
+        let mut redirect_file = None;
+        if let Some(pos) = args.iter().position(|x| x == ">" || x == "1>") {
+            if pos + 1 < args.len() {
+                redirect_file = Some(args.remove(pos + 1));
+                args.remove(pos);
+            } else {
+                eprintln!("syntax error near unexpected token `newline'");
+                continue;
+            }
+        }
+
         if args.is_empty() {
             continue;
         }
@@ -140,27 +155,46 @@ fn main() {
         let command = &args[0];
         let cmd_args = &args[1..];
 
+        let mut output_writer: Box<dyn Write> = match &redirect_file {
+            Some(path) => match File::create(path) {
+                Ok(file) => Box::new(file),
+                Err(e) => {
+                    eprintln!("{}: {}", path, e);
+                    continue;
+                }
+            },
+            None => Box::new(io::stdout()),
+        };
+
         match command.as_str() {
             "exit" => {
                 std::process::exit(0);
             }
             "echo" => {
-                println!("{}", cmd_args.join(" "));
-            }
-            "pwd" => {
-                match env::current_dir() {
-                    Ok(path) => println!("{}", path.display()),
-                    Err(e) => eprintln!("pwd: error: {}", e),
+                if let Err(e) = writeln!(output_writer, "{}", cmd_args.join(" ")) {
+                    eprintln!("echo: write error: {}", e);
                 }
             }
+            "pwd" => match env::current_dir() {
+                Ok(path) => {
+                    if let Err(e) = writeln!(output_writer, "{}", path.display()) {
+                        eprintln!("pwd: write error: {}", e);
+                    }
+                }
+                Err(e) => eprintln!("pwd: error: {}", e),
+            },
             "type" => {
                 if let Some(cmd_to_check) = cmd_args.first() {
-                    if builtins.contains(&cmd_to_check.as_str()) {
-                        println!("{} is a shell builtin", cmd_to_check);
+                    let msg = if builtins.contains(&cmd_to_check.as_str()) {
+                        format!("{} is a shell builtin", cmd_to_check)
                     } else if let Some(path) = find_in_path(cmd_to_check) {
-                        println!("{} is {}", cmd_to_check, path.display());
+                        format!("{} is {}", cmd_to_check, path.display())
                     } else {
-                        println!("{}: not found", cmd_to_check);
+                        format!("{}: not found", cmd_to_check)
+                    };
+
+                    if let Err(e) = writeln!(output_writer, "{}", msg) {
+                        eprintln!("type: write error: {}", e);
                     }
                 } else {
                     eprintln!("type: missing argument");
@@ -168,7 +202,7 @@ fn main() {
             }
             "cd" => {
                 let target_dir = cmd_args.first().map(|s| s.as_str()).unwrap_or("~");
-                
+
                 let resolved_path = if target_dir == "~" {
                     match env::var_os("HOME") {
                         Some(home_path) => PathBuf::from(home_path),
@@ -188,11 +222,21 @@ fn main() {
             _ => {
                 if let Some(path) = find_in_path(command) {
                     let mut child = Command::new(path);
-                    
-                    child.arg0(command); 
-                    
+                    child.arg0(command);
                     child.args(cmd_args);
-                    
+
+                    if let Some(ref file_path) = redirect_file {
+                        match File::create(file_path) {
+                            Ok(file) => {
+                                child.stdout(Stdio::from(file));
+                            }
+                            Err(e) => {
+                                eprintln!("{}: {}", file_path, e);
+                                continue;
+                            }
+                        }
+                    }
+
                     if let Err(e) = child.status() {
                         eprintln!("Error executing {}: {}", command, e);
                     }
