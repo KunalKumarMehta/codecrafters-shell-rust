@@ -11,44 +11,38 @@ fn main() {
         }
 
         let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_err() {
+        io::stdin().read_line(&mut input).unwrap();
+        
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
             continue;
         }
-
-        let input = input.trim();
-        if input.is_empty() {
-            continue;
-        }
-
-        let mut parts = input.splitn(2, ' ');
-        let command = parts.next().unwrap_or("");
-        let args = parts.next().unwrap_or("").trim();
-
+        
+        let mut parts = trimmed.split_whitespace();
+        let command = parts.next().unwrap();
+        let args: Vec<&str> = parts.collect();
+        
         match command {
-            "exit" => break,
-            "echo" => {
-                println!("{}", args);
-            }
-            "type" => {
-                if args.is_empty() {
-                    println!("type: missing operand");
-                    continue;
-                }
-
-                if args == "echo" || args == "exit" || args == "type" {
-                    println!("{} is a shell builtin", args);
-                } else {
-                    match find_in_path(args) {
-                        Some(full_path) => println!("{} is {}", args, full_path),
-                        None => println!("{}: not found", args),
+            "exit" => { /* ... */ }
+            "echo" => { /* ... */ }
+            "type" => { /* ... */ }
+            _ => {
+                let current_path = std::env::var_os("PATH").unwrap_or_default();
+        
+                let output = Command::new(command)
+                    .args(&args)
+                    .env("PATH", current_path)
+                    .status();
+        
+                match output {
+                    Ok(_) => {
+                    }
+                    Err(_) => {
+                        println!("{}: command not found", command);
                     }
                 }
             }
-            _ => println!("{}: command not found", command),
         }
-    }
-}
-
 fn find_in_path(command: &str) -> Option<String> {
     if let Ok(path_env) = env::var("PATH") {
         for path_dir in env::split_paths(&path_env) {
@@ -64,11 +58,9 @@ fn find_in_path(command: &str) -> Option<String> {
 
 fn is_executable(path: &Path) -> bool {
     if let Ok(metadata) = fs::metadata(path) {
-        // Must be a file, not a directory
         if !metadata.is_file() {
             return false;
         }
-
         return true;
     }
     false
