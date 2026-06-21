@@ -32,6 +32,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
     let mut current = String::new();
     let mut state = QuoteState::None;
     let mut in_arg = false;
+    let mut is_escaped = false;
 
     for c in input.chars() {
         match state {
@@ -54,24 +55,34 @@ fn parse_arguments(input: &str) -> Vec<String> {
                 }
             }
             QuoteState::None => {
-                match c {
-                    '\'' => {
-                        state = QuoteState::Single;
-                        in_arg = true;
-                    }
-                    '"' => {
-                        state = QuoteState::Double;
-                        in_arg = true;
-                    }
-                    ' ' | '\t' | '\r' | '\n' => {
-                        if in_arg {
-                            args.push(std::mem::take(&mut current));
-                            in_arg = false;
+                if is_escaped {
+                    current.push(c);
+                    in_arg = true;
+                    is_escaped = false;
+                } else {
+                    match c {
+                        '\\' => {
+                            is_escaped = true;
+                            in_arg = true;
                         }
-                    }
-                    _ => {
-                        current.push(c);
-                        in_arg = true;
+                        '\'' => {
+                            state = QuoteState::Single;
+                            in_arg = true;
+                        }
+                        '"' => {
+                            state = QuoteState::Double;
+                            in_arg = true;
+                        }
+                        ' ' | '\t' | '\r' | '\n' => {
+                            if in_arg {
+                                args.push(std::mem::take(&mut current));
+                                in_arg = false;
+                            }
+                        }
+                        _ => {
+                            current.push(c);
+                            in_arg = true;
+                        }
                     }
                 }
             }
