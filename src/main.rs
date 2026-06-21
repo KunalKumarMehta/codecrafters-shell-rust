@@ -29,7 +29,7 @@ fn main() {
             _ => {
                 let current_path = std::env::var_os("PATH").unwrap_or_default();
         
-                let output = Command::new(command)
+                let output = command::new(command)
                     .args(&args)
                     .env("PATH", current_path)
                     .status();
@@ -45,6 +45,7 @@ fn main() {
         }
     }
 }
+
 fn find_in_path(command: &str) -> Option<String> {
     if let Ok(path_env) = env::var("PATH") {
         for path_dir in env::split_paths(&path_env) {
