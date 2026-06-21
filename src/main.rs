@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::path::Path;
 
 fn find_in_path(command: &str) -> Option<PathBuf> {
     if let Ok(path_env) = env::var("PATH") {
@@ -22,7 +23,7 @@ fn find_in_path(command: &str) -> Option<PathBuf> {
 }
 
 fn main() {
-    let builtins = ["exit", "echo", "type", "pwd"];
+    let builtins = ["exit", "echo", "type", "pwd", "cd"];
 
     loop {
         print!("$ ");
@@ -64,10 +65,21 @@ fn main() {
                 }
             }
             "pwd" => {
-                    match env::current_dir() {
-                        Ok(path) => println!("{}", path.display()),
-                        Err(e) => println!("Error getting current directory: {}", e),
-                    }
+                match env::current_dir() {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(e) => println!("Error getting current directory: {}", e),
+                }
+            }
+            "cd" => {
+                if args.len() < 2 {
+                    continue;
+                }
+                let target_dir = args[1];
+                let path = Path::new(target_dir);
+        
+                if let Err(_) = env::set_current_dir(&path) {
+                    println!("cd: {}: No such file or directory", target_dir);
+                }
             }
             _ => {
                 if let Some(_) = find_in_path(command) {
