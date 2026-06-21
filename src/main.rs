@@ -252,9 +252,6 @@ fn main() {
             continue;
         }
 
-        let command = &args[0];
-        let cmd_args = &args[1..];
-
         let open_stdout_file = |path: &str| {
             OpenOptions::new()
                 .create(true)
@@ -263,7 +260,7 @@ fn main() {
                 .truncate(!append_stdout)
                 .open(path)
         };
-
+        
         let open_stderr_file = |path: &str| {
             OpenOptions::new()
                 .create(true)
@@ -295,252 +292,234 @@ fn main() {
             None => Box::new(io::stderr()),
         };
 
-        match command.as_str() {
-            "exit" => {
-                std::process::exit(0);
+        if let Some(pipe_pos) = args.iter().position(|x| x == "|") {
+            let left_args = &args[0..pipe_pos];
+            let right_args = &args[pipe_pos + 1..];
+
+            if left_args.is_empty() || right_args.is_empty() {
+                eprintln!("syntax error near unexpected token `|'");
+                continue;
             }
-            "echo" => {
-                if let Err(e) = writeln!(stdout_writer, "{}", cmd_args.join(" ")) {
-                    let _ = writeln!(stderr_writer, "echo: write error: {}", e);
-                }
-            }
-            "pwd" => match env::current_dir() {
-                Ok(path) => {
-                    if let Err(e) = writeln!(stdout_writer, "{}", path.display()) {
-                        let _ = writeln!(stderr_writer, "pwd: write error: {}", e);
+
+            let left_cmd = &left_args[0];
+            let left_cmd_args = &left_args[1..];
+            let right_cmd = &right_args[0];
+            let right_cmd_args = &right_args[1..];
+
+            let execute_builtin_to_writer = |cmd: &str, cmd_args: &[String], mut writer: Box<dyn Write>| {
+                match cmd {
+                    "echo" => {
+                        let _ = writeln!(writer, "{}", cmd_args.join(" "));
                     }
-                }
-                Err(e) => {
-                    let _ = writeln!(stderr_writer, "pwd: error: {}", e);
-                }
-            },
-            "type" => {
-                if let Some(cmd_to_check) = cmd_args.first() {
-                    let msg = if builtins.contains(&cmd_to_check.as_str()) {
-                        format!("{} is a shell builtin", cmd_to_check)
-                    } else if let Some(path) = find_in_path(cmd_to_check) {
-                        format!("{} is {}", cmd_to_check, path.display())
-                    } else {
-                        format!("{}: not found", cmd_to_check)
-                    };
-
-                    if let Err(e) = writeln!(stdout_writer, "{}", msg) {
-                        let _ = writeln!(stderr_writer, "type: write error: {}", e);
-                    }
-                } else {
-                    let _ = writeln!(stderr_writer, "type: missing argument");
-                }
-            }
-            "cd" => {
-                let target_dir = cmd_args.first().map(|s| s.as_str()).unwrap_or("~");
-
-                let resolved_path = if target_dir == "~" {
-                    match env::var_os("HOME") {
-                        Some(home_path) => PathBuf::from(home_path),
-                        None => {
-                            let _ = writeln!(stderr_writer, "cd: HOME directory not set");
-                            continue;
-                        }
-                    }
-                } else {
-                    PathBuf::from(target_dir)
-                };
-
-                if let Err(_) = env::set_current_dir(&resolved_path) {
-                    let _ = writeln!(
-                        stderr_writer,
-                        "cd: {}: No such file or directory",
-                        target_dir
-                    );
-                }
-            }
-            "jobs" => {
-                let mut indices_to_remove = Vec::new();
-
-                for (index, job) in background_jobs.iter_mut().enumerate() {
-                    if let Ok(Some(_status)) = job.child.try_wait() {
-                        job.status = "Done".to_string();
-                        if job.command_str.ends_with(" &") {
-                            job.command_str =
-                                job.command_str[..job.command_str.len() - 2].to_string();
-                        } else if job.command_str.ends_with('&') {
-                            job.command_str =
-                                job.command_str[..job.command_str.len() - 1].to_string();
-                        }
-                        indices_to_remove.push(index);
-                    }
-                }
-
-                let total_jobs = background_jobs.len();
-                for (index, job) in background_jobs.iter().enumerate() {
-                    let marker = if index == total_jobs - 1 {
-                        '+'
-                    } else if index == total_jobs - 2 {
-                        '-'
-                    } else {
-                        ' '
-                    };
-
-                    if let Err(e) = writeln!(
-                        stdout_writer,
-                        "[{}]{}  {:<24}{}",
-                        job.job_number, marker, job.status, job.command_str
-                    ) {
-                        let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
-                    }
-                }
-
-                for &index in indices_to_remove.iter().rev() {
-                    background_jobs.remove(index);
-                }
-            }
-            _ => {
-                if let Some(pipe_pos) = args.iter().position(|x| x == "|") {
-                    let left_args = &args[0..pipe_pos];
-                    let right_args = &args[pipe_pos + 1..];
-
-                    if left_args.is_empty() || right_args.is_empty() {
-                        eprintln!("syntax error near unexpected token `|'");
-                        continue;
-                    }
-
-                    let left_cmd = &left_args[0];
-                    let left_cmd_args = &left_args[1..];
-                    let right_cmd = &right_args[0];
-                    let right_cmd_args = &right_args[1..];
-
-                    let execute_builtin_to_writer =
-                        |cmd: &str, cmd_args: &[String], mut writer: Box<dyn Write>| -> bool {
-                            match cmd {
-                                "echo" => {
-                                    let _ = writeln!(writer, "{}", cmd_args.join(" "));
-                                    true
-                                }
-                                "type" => {
-                                    if let Some(cmd_to_check) = cmd_args.first() {
-                                        let msg = if builtins.contains(&cmd_to_check.as_str()) {
-                                            format!("{} is a shell builtin", cmd_to_check)
-                                        } else if let Some(path) = find_in_path(cmd_to_check) {
-                                            format!("{} is {}", cmd_to_check, path.display())
-                                        } else {
-                                            format!("{}: not found", cmd_to_check)
-                                        };
-                                        let _ = writeln!(writer, "{}", msg);
-                                    } else {
-                                        let _ = writeln!(writer, "type: missing argument");
-                                    }
-                                    true
-                                }
-                                "pwd" => {
-                                    if let Ok(path) = env::current_dir() {
-                                        let _ = writeln!(writer, "{}", path.display());
-                                    }
-                                    true
-                                }
-                                _ => false,
+                    "type" => {
+                        if let Some(cmd_to_check) = cmd_args.first() {
+                            let msg = if builtins.contains(&cmd_to_check.as_str()) {
+                                format!("{} is a shell builtin", cmd_to_check)
+                            } else if let Some(path) = find_in_path(cmd_to_check) {
+                                format!("{} is {}", cmd_to_check, path.display())
+                            } else {
+                                format!("{}: not found", cmd_to_check)
                             };
-                            false
+                            let _ = writeln!(writer, "{}", msg);
+                        } else {
+                            let _ = writeln!(writer, "type: missing argument");
+                        }
+                    }
+                    "pwd" => {
+                        if let Ok(path) = env::current_dir() {
+                            let _ = writeln!(writer, "{}", path.display());
+                        }
+                    }
+                    _ => {}
+                }
+            };
+
+            let left_is_builtin = builtins.contains(&left_cmd.as_str());
+            let right_is_builtin = builtins.contains(&right_cmd.as_str());
+
+            if left_is_builtin && !right_is_builtin {
+                if let Some(right_path) = find_in_path(right_cmd) {
+                    let mut right_builder = Command::new(right_path);
+                    right_builder.arg0(right_cmd).args(right_cmd_args);
+                    right_builder.stdin(Stdio::piped());
+
+                    if let Some(ref file_path) = redirect_stdout_file {
+                        if let Ok(file) = open_stdout_file(file_path) {
+                            right_builder.stdout(Stdio::from(file));
+                        }
+                    }
+
+                    match right_builder.spawn() {
+                        Ok(mut right_child) => {
+                            if let Some(right_stdin) = right_child.stdin.take() {
+                                execute_builtin_to_writer(left_cmd, left_cmd_args, Box::new(right_stdin));
+                            }
+                            let _ = right_child.wait();
+                        }
+                        Err(e) => eprintln!("Error spawning pipeline consumer: {}", e),
+                    }
+                }
+            } else if !left_is_builtin && right_is_builtin {
+                if let Some(left_path) = find_in_path(left_cmd) {
+                    let mut left_builder = Command::new(left_path);
+                    left_builder.arg0(left_cmd).args(left_cmd_args);
+                    left_builder.stdout(Stdio::piped());
+
+                    match left_builder.spawn() {
+                        Ok(mut left_child) => {
+                            if let Some(mut left_stdout) = left_child.stdout.take() {
+                                let mut buffer = Vec::new();
+                                let _ = io::Read::read_to_end(&mut left_stdout, &mut buffer);
+                            }
+                            let _ = left_child.wait();
+
+                            let final_writer: Box<dyn Write> = match &redirect_stdout_file {
+                                Some(path) => match open_stdout_file(path) {
+                                    Ok(file) => Box::new(file),
+                                    Err(_) => Box::new(io::stdout()),
+                                },
+                                None => Box::new(io::stdout()),
+                            };
+                            execute_builtin_to_writer(right_cmd, right_cmd_args, final_writer);
+                        }
+                        Err(e) => eprintln!("Error spawning pipeline producer: {}", e),
+                    }
+                }
+            } else if !left_is_builtin && !make_fun_of_both_builtins(&left_is_builtin, &right_is_builtin) {
+                if let (Some(left_path), Some(right_path)) = (find_in_path(left_cmd), find_in_path(right_cmd)) {
+                    let mut left_builder = Command::new(left_path);
+                    left_builder.arg0(left_cmd).args(left_cmd_args).stdout(Stdio::piped());
+
+                    let mut right_builder = Command::new(right_path);
+                    right_builder.arg0(right_cmd).args(right_cmd_args);
+
+                    if let Some(ref file_path) = redirect_stdout_file {
+                        if let Ok(file) = open_stdout_file(file_path) {
+                            right_builder.stdout(Stdio::from(file));
+                        }
+                    }
+
+                    match left_builder.spawn() {
+                        Ok(mut left_child) => {
+                            if let Some(left_stdout) = left_child.stdout.take() {
+                                right_builder.stdin(Stdio::from(left_stdout));
+                                match right_builder.spawn() {
+                                    Ok(mut right_child) => {
+                                        let _ = left_child.wait();
+                                        let _ = right_child.wait();
+                                    }
+                                    Err(e) => eprintln!("Error consumer: {}", e),
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("Error producer: {}", e),
+                    }
+                }
+            }
+        } else {
+            let command = &args[0];
+            let cmd_args = &args[1..];
+
+            match command.as_str() {
+                "exit" => {
+                    std::process::exit(0);
+                }
+                "echo" => {
+                    if let Err(e) = writeln!(stdout_writer, "{}", cmd_args.join(" ")) {
+                        let _ = writeln!(stderr_writer, "echo: write error: {}", e);
+                    }
+                }
+                "pwd" => match env::current_dir() {
+                    Ok(path) => {
+                        if let Err(e) = writeln!(stdout_writer, "{}", path.display()) {
+                            let _ = writeln!(stderr_writer, "pwd: write error: {}", e);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = writeln!(stderr_writer, "pwd: error: {}", e);
+                    }
+                },
+                "type" => {
+                    if let Some(cmd_to_check) = cmd_args.first() {
+                        let msg = if builtins.contains(&cmd_to_check.as_str()) {
+                            format!("{} is a shell builtin", cmd_to_check)
+                        } else if let Some(path) = find_in_path(cmd_to_check) {
+                            format!("{} is {}", cmd_to_check, path.display())
+                        } else {
+                            format!("{}: not found", cmd_to_check)
                         };
 
-                    let left_is_builtin = builtins.contains(&left_cmd.as_str());
-                    let right_is_builtin = builtins.contains(&right_cmd.as_str());
+                        if let Err(e) = writeln!(stdout_writer, "{}", msg) {
+                            let _ = writeln!(stderr_writer, "type: write error: {}", e);
+                        }
+                    } else {
+                        let _ = writeln!(stderr_writer, "type: missing argument");
+                    }
+                }
+                "cd" => {
+                    let target_dir = cmd_args.first().map(|s| s.as_str()).unwrap_or("~");
 
-                    if left_is_builtin && !right_is_builtin {
-                        if let Some(right_path) = find_in_path(right_cmd) {
-                            let mut right_builder = Command::new(right_path);
-                            right_builder.arg0(right_cmd).args(right_cmd_args);
-                            right_builder.stdin(Stdio::piped());
-
-                            if let Some(ref file_path) = redirect_stdout_file {
-                                if let Ok(file) = open_stdout_file(file_path) {
-                                    right_builder.stdout(Stdio::from(file));
-                                }
-                            }
-
-                            match right_builder.spawn() {
-                                Ok(mut right_child) => {
-                                    if let Some(mut right_stdin) = right_child.stdin.take() {
-                                        execute_builtin_to_writer(
-                                            left_cmd,
-                                            left_cmd_args,
-                                            Box::new(right_stdin),
-                                        );
-                                    }
-                                    let _ = right_child.wait();
-                                }
-                                Err(e) => eprintln!("Error spawning pipeline consumer: {}", e),
+                    let resolved_path = if target_dir == "~" {
+                        match env::var_os("HOME") {
+                            Some(home_path) => PathBuf::from(home_path),
+                            None => {
+                                let _ = writeln!(stderr_writer, "cd: HOME directory not set");
+                                continue;
                             }
                         }
+                    } else {
+                        PathBuf::from(target_dir)
+                    };
+
+                    if let Err(_) = env::set_current_dir(&resolved_path) {
+                        let _ = writeln!(
+                            stderr_writer,
+                            "cd: {}: No such file or directory",
+                            target_dir
+                        );
                     }
-                    else if !left_is_builtin && right_is_builtin {
-                        if let Some(left_path) = find_in_path(left_cmd) {
-                            let mut left_builder = Command::new(left_path);
-                            left_builder.arg0(left_cmd).args(left_cmd_args);
-                            left_builder.stdout(Stdio::piped());
+                }
+                "jobs" => {
+                    let mut indices_to_remove = Vec::new();
 
-                            match left_builder.spawn() {
-                                Ok(mut left_child) => {
-                                    if let Some(mut left_stdout) = left_child.stdout.take() {
-                                        let mut buffer = Vec::new();
-                                        let _ =
-                                            io::Read::read_to_end(&mut left_stdout, &mut buffer);
-                                    }
-                                    let _ = left_child.wait();
-
-                                    let final_writer: Box<dyn Write> = match &redirect_stdout_file {
-                                        Some(path) => match open_stdout_file(path) {
-                                            Ok(file) => Box::new(file),
-                                            Err(_) => Box::new(io::stdout()),
-                                        },
-                                        None => Box::new(io::stdout()),
-                                    };
-                                    execute_builtin_to_writer(
-                                        right_cmd,
-                                        right_cmd_args,
-                                        final_writer,
-                                    );
-                                }
-                                Err(e) => eprintln!("Error spawning pipeline producer: {}", e),
+                    for (index, job) in background_jobs.iter_mut().enumerate() {
+                        if let Ok(Some(_status)) = job.child.try_wait() {
+                            job.status = "Done".to_string();
+                            if job.command_str.ends_with(" &") {
+                                job.command_str =
+                                    job.command_str[..job.command_str.len() - 2].to_string();
+                            } else if job.command_str.ends_with('&') {
+                                job.command_str =
+                                    job.command_str[..job.command_str.len() - 1].to_string();
                             }
+                            indices_to_remove.push(index);
                         }
                     }
-                    else if !left_is_builtin && !right_is_builtin {
-                        if let (Some(left_path), Some(right_path)) =
-                            (find_in_path(left_cmd), find_in_path(right_cmd))
-                        {
-                            let mut left_builder = Command::new(left_path);
-                            left_builder
-                                .arg0(left_cmd)
-                                .args(left_cmd_args)
-                                .stdout(Stdio::piped());
 
-                            let mut right_builder = Command::new(right_path);
-                            right_builder.arg0(right_cmd).args(right_cmd_args);
+                    let total_jobs = background_jobs.len();
+                    for (index, job) in background_jobs.iter().enumerate() {
+                        let marker = if index == total_jobs - 1 {
+                            '+'
+                        } else if index == total_jobs - 2 {
+                            '-'
+                        } else {
+                            ' '
+                        };
 
-                            if let Some(ref file_path) = redirect_stdout_file {
-                                if let Ok(file) = open_stdout_file(file_path) {
-                                    right_builder.stdout(Stdio::from(file));
-                                }
-                            }
-
-                            match left_builder.spawn() {
-                                Ok(mut left_child) => {
-                                    if let Some(left_stdout) = left_child.stdout.take() {
-                                        right_builder.stdin(Stdio::from(left_stdout));
-                                        match right_builder.spawn() {
-                                            Ok(mut right_child) => {
-                                                let _ = left_child.wait();
-                                                let _ = right_child.wait();
-                                            }
-                                            Err(e) => eprintln!("Error consumer: {}", e),
-                                        }
-                                    }
-                                }
-                                Err(e) => eprintln!("Error producer: {}", e),
-                            }
+                        if let Err(e) = writeln!(
+                            stdout_writer,
+                            "[{}]{}  {:<24}{}",
+                            job.job_number, marker, job.status, job.command_str
+                        ) {
+                            let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                         }
                     }
-                } else {
+
+                    for &index in indices_to_remove.iter().rev() {
+                        background_jobs.remove(index);
+                    }
+                }
+                _ => {
                     if let Some(path) = find_in_path(command) {
                         let mut child = Command::new(path);
                         child.arg0(command);
@@ -596,3 +575,5 @@ fn main() {
         }
     }
 }
+
+fn make_fun_of_both_builtins(_a: &bool, _b: &bool) -> bool { false }
