@@ -1,5 +1,5 @@
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -139,14 +139,29 @@ fn main() {
 
         let mut redirect_stdout_file = None;
         let mut redirect_stderr_file = None;
+        let mut append_stdout = false;
 
-        if let Some(pos) = args.iter().position(|x| x == ">" || x == "1>") {
+        if let Some(pos) = args.iter().position(|x| x == ">>" || x == "1>>") {
             if pos + 1 < args.len() {
                 redirect_stdout_file = Some(args.remove(pos + 1));
                 args.remove(pos);
+                append_stdout = true;
             } else {
                 eprintln!("syntax error near unexpected token `newline'");
                 continue;
+            }
+        }
+
+        if !append_stdout {
+            if let Some(pos) = args.iter().position(|x| x == ">" || x == "1>") {
+                if pos + 1 < args.len() {
+                    redirect_stdout_file = Some(args.remove(pos + 1));
+                    args.remove(pos);
+                    append_stdout = false;
+                } else {
+                    eprintln!("syntax error near unexpected token `newline'");
+                    continue;
+                }
             }
         }
 
@@ -167,8 +182,17 @@ fn main() {
         let command = &args[0];
         let cmd_args = &args[1..];
 
+        let open_stdout_file = |path: &str| {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(append_stdout)
+                .truncate(!append_stdout)
+                .open(path)
+        };
+
         let mut stdout_writer: Box<dyn Write> = match &redirect_stdout_file {
-            Some(path) => match File::create(path) {
+            Some(path) => match open_stdout_file(path) {
                 Ok(file) => Box::new(file),
                 Err(e) => {
                     eprintln!("{}: {}", path, e);
@@ -251,7 +275,7 @@ fn main() {
                     child.args(cmd_args);
 
                     if let Some(ref file_path) = redirect_stdout_file {
-                        match File::create(file_path) {
+                        match open_stdout_file(file_path) {
                             Ok(file) => {
                                 child.stdout(Stdio::from(file));
                             }
