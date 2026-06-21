@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::os::unix::process::CommandExt;
 
 fn find_in_path(command: &str) -> Option<PathBuf> {
     let path_env = env::var_os("PATH")?;
@@ -131,6 +132,9 @@ fn main() {
             _ => {
                 if let Some(path) = find_in_path(command) {
                     let mut child = Command::new(path);
+                    
+                    child.arg0(command); 
+                    
                     child.args(cmd_args);
                     
                     if let Err(e) = child.status() {
