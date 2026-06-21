@@ -137,10 +137,22 @@ fn main() {
             continue;
         }
 
-        let mut redirect_file = None;
+        let mut redirect_stdout_file = None;
+        let mut redirect_stderr_file = None;
+
         if let Some(pos) = args.iter().position(|x| x == ">" || x == "1>") {
             if pos + 1 < args.len() {
-                redirect_file = Some(args.remove(pos + 1));
+                redirect_stdout_file = Some(args.remove(pos + 1));
+                args.remove(pos);
+            } else {
+                eprintln!("syntax error near unexpected token `newline'");
+                continue;
+            }
+        }
+
+        if let Some(pos) = args.iter().position(|x| x == "2>") {
+            if pos + 1 < args.len() {
+                redirect_stderr_file = Some(args.remove(pos + 1));
                 args.remove(pos);
             } else {
                 eprintln!("syntax error near unexpected token `newline'");
@@ -155,7 +167,7 @@ fn main() {
         let command = &args[0];
         let cmd_args = &args[1..];
 
-        let mut output_writer: Box<dyn Write> = match &redirect_file {
+        let mut stdout_writer: Box<dyn Write> = match &redirect_stdout_file {
             Some(path) => match File::create(path) {
                 Ok(file) => Box::new(file),
                 Err(e) => {
@@ -166,22 +178,35 @@ fn main() {
             None => Box::new(io::stdout()),
         };
 
+        let mut stderr_writer: Box<dyn Write> = match &redirect_stderr_file {
+            Some(path) => match File::create(path) {
+                Ok(file) => Box::new(file),
+                Err(e) => {
+                    eprintln!("{}: {}", path, e);
+                    continue;
+                }
+            },
+            None => Box::new(io::stderr()),
+        };
+
         match command.as_str() {
             "exit" => {
                 std::process::exit(0);
             }
             "echo" => {
-                if let Err(e) = writeln!(output_writer, "{}", cmd_args.join(" ")) {
-                    eprintln!("echo: write error: {}", e);
+                if let Err(e) = writeln!(stdout_writer, "{}", cmd_args.join(" ")) {
+                    let _ = writeln!(stderr_writer, "echo: write error: {}", e);
                 }
             }
             "pwd" => match env::current_dir() {
                 Ok(path) => {
-                    if let Err(e) = writeln!(output_writer, "{}", path.display()) {
-                        eprintln!("pwd: write error: {}", e);
+                    if let Err(e) = writeln!(stdout_writer, "{}", path.display()) {
+                        let _ = writeln!(stderr_writer, "pwd: write error: {}", e);
                     }
                 }
-                Err(e) => eprintln!("pwd: error: {}", e),
+                Err(e) => {
+                    let _ = writeln!(stderr_writer, "pwd: error: {}", e);
+                }
             },
             "type" => {
                 if let Some(cmd_to_check) = cmd_args.first() {
@@ -193,11 +218,11 @@ fn main() {
                         format!("{}: not found", cmd_to_check)
                     };
 
-                    if let Err(e) = writeln!(output_writer, "{}", msg) {
-                        eprintln!("type: write error: {}", e);
+                    if let Err(e) = writeln!(stdout_writer, "{}", msg) {
+                        let _ = writeln!(stderr_writer, "type: write error: {}", e);
                     }
                 } else {
-                    eprintln!("type: missing argument");
+                    let _ = writeln!(stderr_writer, "type: missing argument");
                 }
             }
             "cd" => {
@@ -207,7 +232,7 @@ fn main() {
                     match env::var_os("HOME") {
                         Some(home_path) => PathBuf::from(home_path),
                         None => {
-                            eprintln!("cd: HOME directory not set");
+                            let _ = writeln!(stderr_writer, "cd: HOME directory not set");
                             continue;
                         }
                     }
@@ -216,7 +241,7 @@ fn main() {
                 };
 
                 if let Err(_) = env::set_current_dir(&resolved_path) {
-                    eprintln!("cd: {}: No such file or directory", target_dir);
+                    let _ = writeln!(stderr_writer, "cd: {}: No such file or directory", target_dir);
                 }
             }
             _ => {
@@ -225,23 +250,37 @@ fn main() {
                     child.arg0(command);
                     child.args(cmd_args);
 
-                    if let Some(ref file_path) = redirect_file {
+                    if let Some(ref file_path) = redirect_stdout_file {
                         match File::create(file_path) {
                             Ok(file) => {
                                 child.stdout(Stdio::from(file));
                             }
                             Err(e) => {
-                                eprintln!("{}: {}", file_path, e);
+                                let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
+                                continue;
+                            }
+                        }
+                    }
+
+                    if let Some(ref file_path) = redirect_stderr_file {
+                        match File::create(file_path) {
+                            Ok(file) => {
+                                child.stderr(Stdio::from(file));
+                            }
+                            Err(e) => {
+                                let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
                                 continue;
                             }
                         }
                     }
 
                     if let Err(e) = child.status() {
-                        eprintln!("Error executing {}: {}", command, e);
+                        let _ = writeln!(stderr_writer, "Error executing {}: {}", command, e);
                     }
                 } else {
-                    println!("{}: command not found", command);
+                    if let Err(e) = writeln!(stdout_writer, "{}: command not found", command) {
+                        let _ = writeln!(stderr_writer, "write error: {}", e);
+                    }
                 }
             }
         }
