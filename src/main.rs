@@ -4,19 +4,36 @@ use std::io::{self, Write};
 fn main() {
     loop {
         print!("$ ");
-        io::stdout().flush().unwrap();
+        if io::stdout().flush().is_err() {
+            eprintln!("Failed to flush stdout");
+            continue;
+        }
 
-        let mut command = String::new();
-        io::stdin().read_line(&mut command).unwrap();
+        let mut input = String::new();
+        if io::stdin().read_line(&mut input).is_err() {
+            eprintln!("Failed to read input");
+            continue;
+        }
 
-        let trimmed_command = command.trim();
+        let input = input.trim();
+        if input.is_empty() {
+            continue;
+        }
 
-        if trimmed_command == "exit" {
-            break;
-        }else if command.starts_with("echo ") {
-            print!("{}", &command[5..]);
-        } else {
-            println!("{}: command not found", trimmed_command);
+        let mut parts = input.splitn(2, ' ');
+        let command = parts.next().unwrap_or("");
+        let args = parts.next().unwrap_or("").trim();
+
+        match command {
+            "exit" => break,
+            "echo" => {
+                println!("{}", args);
+            }
+            "type" => match args {
+                "echo" | "exit" | "type" => println!("{} is a shell builtin", args),
+                _ => println!("{}: not found", args),
+            },
+            _ => println!("{}: command not found", command),
         }
     }
 }
