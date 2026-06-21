@@ -33,13 +33,13 @@ fn parse_arguments(input: &str) -> Vec<String> {
     let mut state = QuoteState::None;
     let mut in_arg = false;
     let mut is_escaped = false;
-
+    
     for c in input.chars() {
         match state {
             QuoteState::Single => {
                 if c == '\'' {
                     state = QuoteState::None;
-                    in_arg = true;
+                    in_arg = true; 
                 } else {
                     current.push(c);
                     in_arg = true;
@@ -58,7 +58,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
                 if is_escaped {
                     current.push(c);
                     in_arg = true;
-                    is_escaped = false;
+                    is_escaped = false; 
                 } else {
                     match c {
                         '\\' => {
