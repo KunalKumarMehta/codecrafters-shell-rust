@@ -316,11 +316,21 @@ fn main() {
                 }
             }
             "jobs" => {
-                for job in &background_jobs {
+                let total_jobs = background_jobs.len();
+
+                for (index, job) in background_jobs.iter().enumerate() {
+                    let marker = if index == total_jobs - 1 {
+                        '+'
+                    } else if index == total_jobs - 2 {
+                        '-'
+                    } else {
+                        ' '
+                    };
+
                     if let Err(e) = writeln!(
                         stdout_writer,
-                        "[{}]+  {:<24}{}",
-                        job.job_number, job.status, job.command_str
+                        "[{}]{}  {:<24}{}",
+                        job.job_number, marker, job.status, job.command_str
                     ) {
                         let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                     }
