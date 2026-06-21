@@ -30,10 +30,27 @@ fn main() {
 }
 
 fn find_in_path(command: &str) -> Option<String> {
+    // Import the Unix-specific PermissionsExt trait dynamically
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .map(|dir| dir.join(command))
-            .find(|path| path.is_file())
+            .find(|path| {
+                if !path.is_file() {
+                    return false;
+                }
+                #[cfg(unix)]
+                {
+                    if let Ok(metadata) = path.metadata() {
+                        return metadata.permissions().mode() & 0o111 != 0;
+                    }
+                    false
+                }
+                #[cfg(not(unix))]
+                true
+            })
             .map(|path| path.to_string_lossy().into_owned())
     })
 }
