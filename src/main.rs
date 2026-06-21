@@ -2,11 +2,9 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::process::Command;
 use std::path::Path;
 
-fn find_in_path(command: &str) -> Option<PathBuf> {
+fn find_in_path(command: &str) -> Option<std::path::PathBuf> {
     if let Ok(path_env) = env::var("PATH") {
         for dir in env::split_paths(&path_env) {
             let full_path = dir.join(command);
@@ -51,6 +49,12 @@ fn main() {
             "echo" => {
                 println!("{}", args[1..].join(" "));
             }
+            "pwd" => {
+                match env::current_dir() {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(e) => println!("Error getting current directory: {}", e),
+                }
+            }
             "type" => {
                 if args.len() < 2 {
                     continue;
@@ -64,31 +68,23 @@ fn main() {
                     println!("{}: not found", cmd_to_check);
                 }
             }
-            "pwd" => {
-                match env::current_dir() {
-                    Ok(path) => println!("{}", path.display()),
-                    Err(e) => println!("Error getting current directory: {}", e),
-                }
-            }
             "cd" => {
                 if args.len() < 2 {
                     continue;
                 }
                 let target_dir = args[1];
                 let path = Path::new(target_dir);
-        
+
                 if let Err(_) = env::set_current_dir(&path) {
                     println!("cd: {}: No such file or directory", target_dir);
                 }
             }
             _ => {
                 if let Some(_) = find_in_path(command) {
-                    let mut child = Command::new(command);
-                    
+                    let mut child = std::process::Command::new(command);
                     if args.len() > 1 {
                         child.args(&args[1..]);
                     }
-
                     match child.status() {
                         Ok(_) => {}
                         Err(e) => println!("Error executing {}: {}", command, e),
