@@ -11,7 +11,7 @@ fn main() {
 
         let trimmed_command = command.trim();
 
-        if trimmed_command == "exit 0" {
+        if trimmed_command == "exit" {
             break;
         } else {
             println!("{}: command not found", trimmed_command);
