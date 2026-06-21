@@ -103,7 +103,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
 }
 
 struct Redirections {
-    stdout: Option<(String, bool)>,
+    stdout: Option<(String, bool)>, 
     stderr: Option<(String, bool)>,
 }
 
@@ -142,7 +142,7 @@ impl Redirections {
     }
 }
 
-fn execute_builtin(cmd: &str, args: &[String], mut out: Box<dyn Write>, mut err: Box<dyn Write>, jobs: &mut JobManager) -> bool {
+fn execute_builtin(cmd: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write, jobs: &mut JobManager) -> bool {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
     if !builtins.contains(&cmd) { return false; }
 
@@ -179,22 +179,59 @@ fn execute_builtin(cmd: &str, args: &[String], mut out: Box<dyn Write>, mut err:
     true
 }
 
-fn run_pipeline(mut commands: Vec<Vec<String>>) {
+fn run_pipeline(commands: Vec<Vec<String>>, jobs: &mut JobManager) {
     let mut children = Vec::new();
     let mut prev_stdout = None;
+    let mut builtin_buffer: Option<Vec<u8>> = None;
     let num_cmds = commands.len();
+    let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
 
     for (i, mut args) in commands.into_iter().enumerate() {
         let cmd = args.remove(0);
+
+        if builtins.contains(&cmd.as_str()) {
+            let mut out_buf = Vec::new();
+            let mut err_buf = Vec::new(); 
+            
+            execute_builtin(&cmd, &args, &mut out_buf, &mut err_buf, jobs);
+
+            if i < num_cmds - 1 {
+                builtin_buffer = Some(out_buf);
+            } else {
+                let _ = io::stdout().write_all(&out_buf);
+            }
+            continue;
+        } 
+
         if let Some(path) = find_in_path(&cmd) {
             let mut process = Command::new(path);
-            process.args(&args)
-                .stdin(prev_stdout.take().unwrap_or_else(Stdio::inherit))
-                .stdout(if i < num_cmds - 1 { Stdio::piped() } else { Stdio::inherit() });
+            process.args(&args);
+
+            if let Some(buf) = builtin_buffer.take() {
+                process.stdin(Stdio::piped());
+                builtin_buffer = Some(buf);
+            } else if let Some(prev) = prev_stdout.take() {
+                process.stdin(prev);
+            } else {
+                process.stdin(Stdio::inherit());
+            }
+
+            if i < num_cmds - 1 {
+                process.stdout(Stdio::piped());
+            } else {
+                process.stdout(Stdio::inherit());
+            }
 
             match process.spawn() {
                 Ok(mut child) => {
-                    if let Some(stdout) = child.stdout.take() { prev_stdout = Some(Stdio::from(stdout)); }
+                    if let Some(buf) = builtin_buffer.take() {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let _ = stdin.write_all(&buf);
+                        }
+                    }
+                    if let Some(stdout) = child.stdout.take() {
+                        prev_stdout = Some(Stdio::from(stdout));
+                    }
                     children.push(child);
                 }
                 Err(e) => { eprintln!("Error spawning {}: {}", cmd, e); break; }
@@ -224,10 +261,9 @@ fn main() {
         let is_bg = if args.last().map(String::as_str) == Some("&") { args.pop(); true } else { false };
         if args.is_empty() { continue; }
 
-
         if args.contains(&"|".to_string()) {
             let cmds: Vec<Vec<String>> = args.split(|x| x == "|").map(|s| s.to_vec()).collect();
-            run_pipeline(cmds);
+            run_pipeline(cmds, &mut jobs);
             continue;
         }
 
@@ -235,12 +271,12 @@ fn main() {
         let redirs = Redirections::extract(&mut args);
         let cmd = args.remove(0);
 
-        let out_writer: Box<dyn Write> = redirs.stdout.as_ref()
+        let mut out_writer: Box<dyn Write> = redirs.stdout.as_ref()
             .map_or(Box::new(io::stdout()), |(p, append)| Box::new(OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p).unwrap()));
-        let err_writer: Box<dyn Write> = redirs.stderr.as_ref()
+        let mut err_writer: Box<dyn Write> = redirs.stderr.as_ref()
             .map_or(Box::new(io::stderr()), |(p, append)| Box::new(OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p).unwrap()));
 
-        if execute_builtin(&cmd, &args, out_writer, err_writer, &mut jobs) { continue; }
+        if execute_builtin(&cmd, &args, &mut *out_writer, &mut *err_writer, &mut jobs) { continue; }
 
         if let Some(path) = find_in_path(&cmd) {
             let mut process = Command::new(path);
