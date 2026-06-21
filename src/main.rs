@@ -260,7 +260,7 @@ fn main() {
                 .truncate(!append_stdout)
                 .open(path)
         };
-        
+
         let open_stderr_file = |path: &str| {
             OpenOptions::new()
                 .create(true)
@@ -306,8 +306,8 @@ fn main() {
             let right_cmd = &right_args[0];
             let right_cmd_args = &right_args[1..];
 
-            let execute_builtin_to_writer = |cmd: &str, cmd_args: &[String], mut writer: Box<dyn Write>| {
-                match cmd {
+            let execute_builtin_to_writer =
+                |cmd: &str, cmd_args: &[String], mut writer: Box<dyn Write>| match cmd {
                     "echo" => {
                         let _ = writeln!(writer, "{}", cmd_args.join(" "));
                     }
@@ -331,8 +331,7 @@ fn main() {
                         }
                     }
                     _ => {}
-                }
-            };
+                };
 
             let left_is_builtin = builtins.contains(&left_cmd.as_str());
             let right_is_builtin = builtins.contains(&right_cmd.as_str());
@@ -352,7 +351,11 @@ fn main() {
                     match right_builder.spawn() {
                         Ok(mut right_child) => {
                             if let Some(right_stdin) = right_child.stdin.take() {
-                                execute_builtin_to_writer(left_cmd, left_cmd_args, Box::new(right_stdin));
+                                execute_builtin_to_writer(
+                                    left_cmd,
+                                    left_cmd_args,
+                                    Box::new(right_stdin),
+                                );
                             }
                             let _ = right_child.wait();
                         }
@@ -385,10 +388,17 @@ fn main() {
                         Err(e) => eprintln!("Error spawning pipeline producer: {}", e),
                     }
                 }
-            } else if !left_is_builtin && !make_fun_of_both_builtins(&left_is_builtin, &right_is_builtin) {
-                if let (Some(left_path), Some(right_path)) = (find_in_path(left_cmd), find_in_path(right_cmd)) {
+            } else if !left_is_builtin
+                && !make_fun_of_both_builtins(&left_is_builtin, &right_is_builtin)
+            {
+                if let (Some(left_path), Some(right_path)) =
+                    (find_in_path(left_cmd), find_in_path(right_cmd))
+                {
                     let mut left_builder = Command::new(left_path);
-                    left_builder.arg0(left_cmd).args(left_cmd_args).stdout(Stdio::piped());
+                    left_builder
+                        .arg0(left_cmd)
+                        .args(left_cmd_args)
+                        .stdout(Stdio::piped());
 
                     let mut right_builder = Command::new(right_path);
                     right_builder.arg0(right_cmd).args(right_cmd_args);
@@ -537,6 +547,18 @@ fn main() {
                             }
                         }
 
+                        if let Some(ref file_path) = redirect_stderr_file {
+                            match open_stderr_file(file_path) {
+                                Ok(file) => {
+                                    child.stderr(Stdio::from(file));
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
+                                    continue;
+                                }
+                            }
+                        }
+                        
                         if is_background {
                             let assigned_job_number = if background_jobs.is_empty() {
                                 1
@@ -576,4 +598,6 @@ fn main() {
     }
 }
 
-fn make_fun_of_both_builtins(_a: &bool, _b: &bool) -> bool { false }
+fn make_fun_of_both_builtins(_a: &bool, _b: &bool) -> bool {
+    false
+}
