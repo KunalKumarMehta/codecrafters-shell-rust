@@ -48,13 +48,11 @@ fn parse_arguments(input: &str) -> Vec<String> {
             }
             QuoteState::Double => {
                 if is_double_escaped {
-
                     match c {
-                        '"' | '\\' | '$' | '`views' | '\n' => {
+                        '"' | '\\' | '$' | '`' | '\n' => {
                             current.push(c);
                         }
                         _ => {
-
                             current.push('\\');
                             current.push(c);
                         }
@@ -119,6 +117,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
 
     args
 }
+
 fn main() {
     let builtins = ["exit", "echo", "type", "pwd", "cd"];
 
@@ -169,7 +168,7 @@ fn main() {
             }
             "cd" => {
                 let target_dir = cmd_args.first().map(|s| s.as_str()).unwrap_or("~");
-
+                
                 let resolved_path = if target_dir == "~" {
                     match env::var_os("HOME") {
                         Some(home_path) => PathBuf::from(home_path),
@@ -189,11 +188,11 @@ fn main() {
             _ => {
                 if let Some(path) = find_in_path(command) {
                     let mut child = Command::new(path);
-
-                    child.arg0(command);
-
+                    
+                    child.arg0(command); 
+                    
                     child.args(cmd_args);
-
+                    
                     if let Err(e) = child.status() {
                         eprintln!("Error executing {}: {}", command, e);
                     }
