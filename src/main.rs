@@ -1,3 +1,4 @@
+use std::process::Command;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -29,7 +30,7 @@ fn main() {
             _ => {
                 let current_path = std::env::var_os("PATH").unwrap_or_default();
         
-                let output = command::new(command)
+                let output = Command::new(command)
                     .args(&args)
                     .env("PATH", current_path)
                     .status();
@@ -44,27 +45,4 @@ fn main() {
             }
         }
     }
-}
-
-fn find_in_path(command: &str) -> Option<String> {
-    if let Ok(path_env) = env::var("PATH") {
-        for path_dir in env::split_paths(&path_env) {
-            let full_path = path_dir.join(command);
-
-            if is_executable(&full_path) {
-                return Some(full_path.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
-fn is_executable(path: &Path) -> bool {
-    if let Ok(metadata) = fs::metadata(path) {
-        if !metadata.is_file() {
-            return false;
-        }
-        return true;
-    }
-    false
 }
