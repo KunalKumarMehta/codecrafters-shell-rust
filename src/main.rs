@@ -2,6 +2,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -192,7 +193,7 @@ fn execute_builtin(cmd: &str, args: &[String], out: &mut dyn Write, err: &mut dy
     true
 }
 
-fn run_pipeline(mut commands: Vec<Vec<String>>, jobs: &mut JobManager) {
+fn run_pipeline(commands: Vec<Vec<String>>, jobs: &mut JobManager) {
     let mut children = Vec::new();
     let mut prev_stdout = None;
     let mut builtin_buffer: Option<Vec<u8>> = None;
@@ -218,6 +219,7 @@ fn run_pipeline(mut commands: Vec<Vec<String>>, jobs: &mut JobManager) {
 
         if let Some(path) = find_in_path(&cmd) {
             let mut process = Command::new(path);
+            process.arg0(&cmd);
             process.args(&args);
 
             if let Some(buf) = builtin_buffer.take() {
@@ -293,9 +295,10 @@ fn main() {
 
         if let Some(path) = find_in_path(&cmd) {
             let mut process = Command::new(path);
-            process.args(&args)
-                .stdout(redirs.open_stdout().unwrap_or_else(|_| Stdio::inherit()))
-                .stderr(redirs.open_stderr().unwrap_or_else(|_| Stdio::inherit()));
+            process.arg0(&cmd)
+                   .args(&args)
+                   .stdout(redirs.open_stdout().unwrap_or_else(|_| Stdio::inherit()))
+                   .stderr(redirs.open_stderr().unwrap_or_else(|_| Stdio::inherit()));
 
             if is_bg {
                 if let Ok(child) = process.spawn() { jobs.add(child, cmd_str); }
