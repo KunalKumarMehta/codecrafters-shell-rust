@@ -131,11 +131,6 @@ fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
     for (index, job) in background_jobs.iter_mut().enumerate() {
         if let Ok(Some(_status)) = job.child.try_wait() {
             job.status = "Done".to_string();
-            if job.command_str.ends_with(" &") {
-                job.command_str = job.command_str[..job.command_str.len() - 2].to_string();
-            } else if job.command_str.ends_with('&') {
-                job.command_str = job.command_str[..job.command_str.len() - 1].to_string();
-            }
             indices_to_remove.push(index);
         }
     }
@@ -151,9 +146,10 @@ fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
             } else {
                 ' '
             };
+            let suffix = if job.status == "Running" { " &" } else { "" };
             println!(
-                "[{}]{}  {:<24}{}",
-                job.job_number, marker, job.status, job.command_str
+                "[{}]{}  {:<24}{}{}",
+                job.job_number, marker, job.status, job.command_str, suffix
             );
         }
     }
@@ -501,13 +497,6 @@ fn main() {
                     for (index, job) in background_jobs.iter_mut().enumerate() {
                         if let Ok(Some(_status)) = job.child.try_wait() {
                             job.status = "Done".to_string();
-                            if job.command_str.ends_with(" &") {
-                                job.command_str =
-                                    job.command_str[..job.command_str.len() - 2].to_string();
-                            } else if job.command_str.ends_with('&') {
-                                job.command_str =
-                                    job.command_str[..job.command_str.len() - 1].to_string();
-                            }
                             indices_to_remove.push(index);
                         }
                     }
@@ -522,10 +511,12 @@ fn main() {
                             ' '
                         };
 
+                        let suffix = if job.status == "Running" { " &" } else { "" };
+
                         if let Err(e) = writeln!(
                             stdout_writer,
-                            "[{}]{}  {:<24}{}",
-                            job.job_number, marker, job.status, job.command_str
+                            "[{}]{}  {:<24}{}{}",
+                            job.job_number, marker, job.status, job.command_str, suffix
                         ) {
                             let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
                         }
@@ -579,10 +570,13 @@ fn main() {
                             match child.spawn() {
                                 Ok(process) => {
                                     println!("[{}] {}", assigned_job_number, process.id());
+
+                                    let clean_command_str = args.join(" ");
+
                                     background_jobs.push(Job {
                                         job_number: assigned_job_number,
                                         child: process,
-                                        command_str: raw_input_trimmed.clone(),
+                                        command_str: clean_command_str,
                                         status: "Running".to_string(),
                                     });
                                 }
