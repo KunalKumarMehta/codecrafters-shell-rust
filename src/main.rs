@@ -118,9 +118,17 @@ fn parse_arguments(input: &str) -> Vec<String> {
     args
 }
 
+struct Job {
+    job_number: u32,
+    pid: u32,
+    command_str: String,
+    status: String,
+}
+
 fn main() {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
     let mut next_job_number = 1;
+    let mut background_jobs: Vec<Job> = Vec::new();
 
     loop {
         print!("$ ");
@@ -133,7 +141,9 @@ fn main() {
             Err(_) => continue,
         }
 
-        let mut args = parse_arguments(input.trim());
+        let raw_input_trimmed = input.trim().to_string();
+
+        let mut args = parse_arguments(&raw_input_trimmed);
         if args.is_empty() {
             continue;
         }
@@ -298,10 +308,24 @@ fn main() {
                 };
 
                 if let Err(_) = env::set_current_dir(&resolved_path) {
-                    let _ = writeln!(stderr_writer, "cd: {}: No such file or directory", target_dir);
+                    let _ = writeln!(
+                        stderr_writer,
+                        "cd: {}: No such file or directory",
+                        target_dir
+                    );
                 }
             }
-            "jobs" => {}
+            "jobs" => {
+                for job in &background_jobs {
+                    if let Err(e) = writeln!(
+                        stdout_writer,
+                        "[{}]+  {:<24}{}",
+                        job.job_number, job.status, job.command_str
+                    ) {
+                        let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
+                    }
+                }
+            }
             _ => {
                 if let Some(path) = find_in_path(command) {
                     let mut child = Command::new(path);
@@ -335,11 +359,24 @@ fn main() {
                     if is_background {
                         match child.spawn() {
                             Ok(process) => {
-                                println!("[{}] {}", next_job_number, process.id());
+                                let pid = process.id();
+                                println!("[{}] {}", next_job_number, pid);
+
+                                background_jobs.push(Job {
+                                    job_number: next_job_number,
+                                    pid,
+                                    command_str: raw_input_trimmed.clone(),
+                                    status: "Running".to_string(),
+                                });
+
                                 next_job_number += 1;
                             }
                             Err(e) => {
-                                let _ = writeln!(stderr_writer, "Error spawning background process {}: {}", command, e);
+                                let _ = writeln!(
+                                    stderr_writer,
+                                    "Error spawning background process {}: {}",
+                                    command, e
+                                );
                             }
                         }
                     } else {
