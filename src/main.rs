@@ -120,6 +120,7 @@ fn parse_arguments(input: &str) -> Vec<String> {
 
 fn main() {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
+    let mut next_job_number = 1;
 
     loop {
         print!("$ ");
@@ -133,6 +134,16 @@ fn main() {
         }
 
         let mut args = parse_arguments(input.trim());
+        if args.is_empty() {
+            continue;
+        }
+
+        let mut is_background = false;
+        if args.last().map(|s| s.as_str()) == Some("&") {
+            is_background = true;
+            args.pop();
+        }
+
         if args.is_empty() {
             continue;
         }
@@ -290,7 +301,6 @@ fn main() {
                     let _ = writeln!(stderr_writer, "cd: {}: No such file or directory", target_dir);
                 }
             }
-
             "jobs" => {}
             _ => {
                 if let Some(path) = find_in_path(command) {
@@ -322,8 +332,20 @@ fn main() {
                         }
                     }
 
-                    if let Err(e) = child.status() {
-                        let _ = writeln!(stderr_writer, "Error executing {}: {}", command, e);
+                    if is_background {
+                        match child.spawn() {
+                            Ok(process) => {
+                                println!("[{}] {}", next_job_number, process.id());
+                                next_job_number += 1;
+                            }
+                            Err(e) => {
+                                let _ = writeln!(stderr_writer, "Error spawning background process {}: {}", command, e);
+                            }
+                        }
+                    } else {
+                        if let Err(e) = child.status() {
+                            let _ = writeln!(stderr_writer, "Error executing {}: {}", command, e);
+                        }
                     }
                 } else {
                     if let Err(e) = writeln!(stdout_writer, "{}: command not found", command) {
