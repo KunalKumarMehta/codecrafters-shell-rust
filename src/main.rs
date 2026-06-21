@@ -21,26 +21,43 @@ impl JobManager {
         Self { jobs: Vec::new() }
     }
 
-    fn reap(&mut self) {
+    fn mark_done(&mut self) {
+        for job in &mut self.jobs {
+            if job.status == "Running" {
+                if let Ok(Some(_)) = job.child.try_wait() {
+                    job.status = "Done".to_string();
+                }
+            }
+        }
+    }
+
+    fn reap_before_prompt(&mut self) {
+        self.mark_done();
         let mut to_remove = Vec::new();
-        for (i, job) in self.jobs.iter_mut().enumerate() {
-            if let Ok(Some(_)) = job.child.try_wait() {
-                job.status = "Done".to_string();
+        let total = self.jobs.len();
+        for (i, job) in self.jobs.iter().enumerate() {
+            if job.status == "Done" {
+                let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
+                println!("[{}]{}  {:<24}{}", job.job_number, marker, job.status, job.command_str);
                 to_remove.push(i);
             }
         }
-
-        let total = self.jobs.len();
-        for &i in &to_remove {
-            let job = &self.jobs[i];
-            let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
-            let suffix = if job.status == "Running" { " &" } else { "" };
-            println!("[{}]{}  {:<24}{}{}", job.job_number, marker, job.status, job.command_str, suffix);
-        }
-
         for &i in to_remove.iter().rev() {
             self.jobs.remove(i);
         }
+    }
+
+    fn print_all(&mut self, out: &mut dyn Write) {
+        let total = self.jobs.len();
+        for (i, job) in self.jobs.iter().enumerate() {
+            let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
+            let suffix = if job.status == "Running" { " &" } else { "" };
+            let _ = writeln!(out, "[{}]{}  {:<24}{}{}", job.job_number, marker, job.status, job.command_str, suffix);
+        }
+    }
+
+    fn cleanup_done(&mut self) {
+        self.jobs.retain(|j| j.status == "Running");
     }
 
     fn add(&mut self, child: Child, command_str: String) {
@@ -166,20 +183,16 @@ fn execute_builtin(cmd: &str, args: &[String], out: &mut dyn Write, err: &mut dy
             if env::set_current_dir(&path).is_err() { let _ = writeln!(err, "cd: {}: No such file or directory", target); }
         }
         "jobs" => {
-            jobs.reap();
-            for (i, job) in jobs.jobs.iter().enumerate() {
-                let total = jobs.jobs.len();
-                let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
-                let suffix = if job.status == "Running" { " &" } else { "" };
-                let _ = writeln!(out, "[{}]{}  {:<24}{}{}", job.job_number, marker, job.status, job.command_str, suffix);
-            }
+            jobs.mark_done();
+            jobs.print_all(out);
+            jobs.cleanup_done();
         }
         _ => {}
     }
     true
 }
 
-fn run_pipeline(commands: Vec<Vec<String>>, jobs: &mut JobManager) {
+fn run_pipeline(mut commands: Vec<Vec<String>>, jobs: &mut JobManager) {
     let mut children = Vec::new();
     let mut prev_stdout = None;
     let mut builtin_buffer: Option<Vec<u8>> = None;
@@ -209,7 +222,7 @@ fn run_pipeline(commands: Vec<Vec<String>>, jobs: &mut JobManager) {
 
             if let Some(buf) = builtin_buffer.take() {
                 process.stdin(Stdio::piped());
-                builtin_buffer = Some(buf);
+                builtin_buffer = Some(buf); 
             } else if let Some(prev) = prev_stdout.take() {
                 process.stdin(prev);
             } else {
@@ -227,7 +240,7 @@ fn run_pipeline(commands: Vec<Vec<String>>, jobs: &mut JobManager) {
                     if let Some(buf) = builtin_buffer.take() {
                         if let Some(mut stdin) = child.stdin.take() {
                             let _ = stdin.write_all(&buf);
-                        }
+                        } 
                     }
                     if let Some(stdout) = child.stdout.take() {
                         prev_stdout = Some(Stdio::from(stdout));
@@ -248,7 +261,7 @@ fn main() {
     let mut jobs = JobManager::new();
 
     loop {
-        jobs.reap();
+        jobs.reap_before_prompt();
         print!("$ ");
         let _ = io::stdout().flush();
 
