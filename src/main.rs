@@ -22,7 +22,7 @@ fn find_in_path(command: &str) -> Option<PathBuf> {
 }
 
 fn main() {
-    let builtins = ["exit", "echo", "type"];
+    let builtins = ["exit", "echo", "type", "pwd"];
 
     loop {
         print!("$ ");
@@ -62,6 +62,12 @@ fn main() {
                 } else {
                     println!("{}: not found", cmd_to_check);
                 }
+            }
+            "pwd" => {
+                    match env::current_dir() {
+                        Ok(path) => println!("{}", path.display()),
+                        Err(e) => println!("Error getting current directory: {}", e),
+                    }
             }
             _ => {
                 if let Some(_) = find_in_path(command) {
