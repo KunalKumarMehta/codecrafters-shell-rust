@@ -20,36 +20,59 @@ fn find_in_path(command: &str) -> Option<PathBuf> {
     })
 }
 
+#[derive(PartialEq)]
+enum QuoteState {
+    None,
+    Single,
+    Double,
+}
+
 fn parse_arguments(input: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
-    let mut in_single_quote = false;
+    let mut state = QuoteState::None;
     let mut in_arg = false;
 
     for c in input.chars() {
-        if in_single_quote {
-            if c == '\'' {
-                in_single_quote = false;
-                in_arg = true;
-            } else {
-                current.push(c);
-                in_arg = true;
-            }
-        } else {
-            match c {
-                '\'' => {
-                    in_single_quote = true;
+        match state {
+            QuoteState::Single => {
+                if c == '\'' {
+                    state = QuoteState::None;
                     in_arg = true;
-                }
-                ' ' | '\t' | '\r' | '\n' => {
-                    if in_arg {
-                        args.push(std::mem::take(&mut current));
-                        in_arg = false;
-                    }
-                }
-                _ => {
+                } else {
                     current.push(c);
                     in_arg = true;
+                }
+            }
+            QuoteState::Double => {
+                if c == '"' {
+                    state = QuoteState::None;
+                    in_arg = true;
+                } else {
+                    current.push(c);
+                    in_arg = true;
+                }
+            }
+            QuoteState::None => {
+                match c {
+                    '\'' => {
+                        state = QuoteState::Single;
+                        in_arg = true;
+                    }
+                    '"' => {
+                        state = QuoteState::Double;
+                        in_arg = true;
+                    }
+                    ' ' | '\t' | '\r' | '\n' => {
+                        if in_arg {
+                            args.push(std::mem::take(&mut current));
+                            in_arg = false;
+                        }
+                    }
+                    _ => {
+                        current.push(c);
+                        in_arg = true;
+                    }
                 }
             }
         }
