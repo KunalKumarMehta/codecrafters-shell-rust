@@ -73,9 +73,20 @@ fn main() {
                     continue;
                 }
                 let target_dir = args[1];
-                let path = Path::new(target_dir);
-
-                if let Err(_) = env::set_current_dir(&path) {
+                
+                let resolved_path = if target_dir == "~" {
+                    match env::var("HOME") {
+                        Ok(home_path) => std::path::PathBuf::from(home_path),
+                        Err(_) => {
+                            println!("cd: HOME not set");
+                            continue;
+                        }
+                    }
+                } else {
+                    std::path::PathBuf::from(target_dir)
+                };
+            
+                if let Err(_) = env::set_current_dir(&resolved_path) {
                     println!("cd: {}: No such file or directory", target_dir);
                 }
             }
