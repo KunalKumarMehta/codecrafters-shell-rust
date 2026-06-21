@@ -151,7 +151,10 @@ fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
             } else {
                 ' '
             };
-            println!("[{}]{}  {:<24}{}", job.job_number, marker, job.status, job.command_str);
+            println!(
+                "[{}]{}  {:<24}{}",
+                job.job_number, marker, job.status, job.command_str
+            );
         }
     }
 
@@ -358,9 +361,11 @@ fn main() {
                     if let Ok(Some(_status)) = job.child.try_wait() {
                         job.status = "Done".to_string();
                         if job.command_str.ends_with(" &") {
-                            job.command_str = job.command_str[..job.command_str.len() - 2].to_string();
+                            job.command_str =
+                                job.command_str[..job.command_str.len() - 2].to_string();
                         } else if job.command_str.ends_with('&') {
-                            job.command_str = job.command_str[..job.command_str.len() - 1].to_string();
+                            job.command_str =
+                                job.command_str[..job.command_str.len() - 1].to_string();
                         }
                         indices_to_remove.push(index);
                     }
@@ -390,74 +395,169 @@ fn main() {
                 }
             }
             _ => {
-                if let Some(path) = find_in_path(command) {
-                    let mut child = Command::new(path);
-                    child.arg0(command);
-                    child.args(cmd_args);
+                if let Some(pipe_pos) = args.iter().position(|x| x == "|") {
+                    let left_args = &args[0..pipe_pos];
+                    let right_args = &args[pipe_pos + 1..];
 
-                    if let Some(ref file_path) = redirect_stdout_file {
-                        match open_stdout_file(file_path) {
-                            Ok(file) => {
-                                child.stdout(Stdio::from(file));
-                            }
-                            Err(e) => {
-                                let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
-                                continue;
-                            }
-                        }
+                    if left_args.is_empty() || right_args.is_empty() {
+                        eprintln!("syntax error near unexpected token `|'");
+                        continue;
                     }
 
-                    if let Some(ref file_path) = redirect_stderr_file {
-                        match open_stderr_file(file_path) {
-                            Ok(file) => {
-                                child.stderr(Stdio::from(file));
-                            }
-                            Err(e) => {
-                                let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
-                                continue;
+                    let left_cmd = &left_args[0];
+                    let left_cmd_args = &left_args[1..];
+                    let right_cmd = &right_args[0];
+                    let right_cmd_args = &right_args[1..];
+
+                    if let (Some(left_path), Some(right_path)) =
+                        (find_in_path(left_cmd), find_in_path(right_cmd))
+                    {
+                        let mut left_builder = Command::new(left_path);
+                        left_builder.arg0(left_cmd).args(left_cmd_args);
+
+                        left_builder.stdout(Stdio::piped());
+
+                        let mut right_builder = Command::new(right_path);
+                        right_builder.arg0(right_cmd).args(right_cmd_args);
+
+                        if let Some(ref file_path) = redirect_stdout_file {
+                            if let Ok(file) = open_stdout_file(file_path) {
+                                right_builder.stdout(Stdio::from(file));
                             }
                         }
-                    }
+                        if let Some(ref file_path) = redirect_stderr_file {
+                            if let Ok(file) = open_stderr_file(file_path) {
+                                right_builder.stderr(Stdio::from(file));
+                            }
+                        }
 
-                    if is_background {
-                        let assigned_job_number = if background_jobs.is_empty() {
-                            1
+                        match left_builder.spawn() {
+                            Ok(mut left_child) => {
+                                if let Some(left_stdout) = left_child.stdout.take() {
+                                    right_builder.stdin(Stdio::from(left_stdout));
+
+                                    if is_background {
+                                        let assigned_job_number = if background_jobs.is_empty() {
+                                            1
+                                        } else {
+                                            background_jobs
+                                                .iter()
+                                                .map(|j| j.job_number)
+                                                .max()
+                                                .unwrap_or(0)
+                                                + 1
+                                        };
+                                        match right_builder.spawn() {
+                                            Ok(right_child) => {
+                                                println!(
+                                                    "[{}] {}",
+                                                    assigned_job_number,
+                                                    right_child.id()
+                                                );
+                                                background_jobs.push(Job {
+                                                    job_number: assigned_job_number,
+                                                    child: right_child,
+                                                    command_str: raw_input_trimmed.clone(),
+                                                    status: "Running".to_string(),
+                                                });
+
+                                                let _ = left_child.try_wait();
+                                            }
+                                            Err(e) => {
+                                                eprintln!("Error spawning pipeline consumer: {}", e)
+                                            }
+                                        }
+                                    } else {
+                                        match right_builder.spawn() {
+                                            Ok(mut right_child) => {
+                                                let _ = left_child.wait();
+                                                let _ = right_child.wait();
+                                            }
+                                            Err(e) => {
+                                                eprintln!("Error spawning pipeline consumer: {}", e)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => eprintln!("Error spawning pipeline producer: {}", e),
+                        }
+                    } else {
+                        eprintln!("Pipeline command execution error: Command not found in PATH.");
+                    }
+                } else {
+                    // --- EXISTING SINGLE COMMAND LOGIC ---
+                    if let Some(path) = find_in_path(command) {
+                        let mut child = Command::new(path);
+                        child.arg0(command);
+                        child.args(cmd_args);
+
+                        if let Some(ref file_path) = redirect_stdout_file {
+                            match open_stdout_file(file_path) {
+                                Ok(file) => {
+                                    child.stdout(Stdio::from(file));
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if let Some(ref file_path) = redirect_stderr_file {
+                            match open_stderr_file(file_path) {
+                                Ok(file) => {
+                                    child.stderr(Stdio::from(file));
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if is_background {
+                            let assigned_job_number = if background_jobs.is_empty() {
+                                1
+                            } else {
+                                background_jobs
+                                    .iter()
+                                    .map(|j| j.job_number)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1
+                            };
+
+                            match child.spawn() {
+                                Ok(process) => {
+                                    let pid = process.id();
+                                    println!("[{}] {}", assigned_job_number, pid);
+
+                                    background_jobs.push(Job {
+                                        job_number: assigned_job_number,
+                                        child: process,
+                                        command_str: raw_input_trimmed.clone(),
+                                        status: "Running".to_string(),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(
+                                        stderr_writer,
+                                        "Error spawning background process {}: {}",
+                                        command, e
+                                    );
+                                }
+                            }
                         } else {
-                            background_jobs
-                                .iter()
-                                .map(|j| j.job_number)
-                                .max()
-                                .unwrap_or(0) + 1
-                        };
-
-                        match child.spawn() {
-                            Ok(process) => {
-                                let pid = process.id();
-                                println!("[{}] {}", assigned_job_number, pid);
-
-                                background_jobs.push(Job {
-                                    job_number: assigned_job_number,
-                                    child: process,
-                                    command_str: raw_input_trimmed.clone(),
-                                    status: "Running".to_string(),
-                                });
-                            }
-                            Err(e) => {
-                                let _ = writeln!(
-                                    stderr_writer,
-                                    "Error spawning background process {}: {}",
-                                    command, e
-                                );
+                            if let Err(e) = child.status() {
+                                let _ =
+                                    writeln!(stderr_writer, "Error executing {}: {}", command, e);
                             }
                         }
                     } else {
-                        if let Err(e) = child.status() {
-                            let _ = writeln!(stderr_writer, "Error executing {}: {}", command, e);
+                        if let Err(e) = writeln!(stdout_writer, "{}: command not found", command) {
+                            let _ = writeln!(stderr_writer, "write error: {}", e);
                         }
-                    }
-                } else {
-                    if let Err(e) = writeln!(stdout_writer, "{}: command not found", command) {
-                        let _ = writeln!(stderr_writer, "write error: {}", e);
                     }
                 }
             }
