@@ -1,599 +1,260 @@
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-
-fn find_in_path(command: &str) -> Option<PathBuf> {
-    let path_env = env::var_os("PATH")?;
-    env::split_paths(&path_env).find_map(|dir| {
-        let full_path = dir.join(command);
-        if full_path.is_file() {
-            let metadata = fs::metadata(&full_path).ok()?;
-            if metadata.permissions().mode() & 0o111 != 0 {
-                return Some(full_path);
-            }
-        }
-        None
-    })
-}
-
-#[derive(PartialEq)]
-enum QuoteState {
-    None,
-    Single,
-    Double,
-}
-
-fn parse_arguments(input: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut state = QuoteState::None;
-    let mut in_arg = false;
-    let mut is_escaped = false;
-    let mut is_double_escaped = false;
-
-    for c in input.chars() {
-        match state {
-            QuoteState::Single => {
-                if c == '\'' {
-                    state = QuoteState::None;
-                    in_arg = true;
-                } else {
-                    current.push(c);
-                    in_arg = true;
-                }
-            }
-            QuoteState::Double => {
-                if is_double_escaped {
-                    match c {
-                        '"' | '\\' | '$' | '`' | '\n' => {
-                            current.push(c);
-                        }
-                        _ => {
-                            current.push('\\');
-                            current.push(c);
-                        }
-                    }
-                    in_arg = true;
-                    is_double_escaped = false;
-                } else {
-                    match c {
-                        '"' => {
-                            state = QuoteState::None;
-                            in_arg = true;
-                        }
-                        '\\' => {
-                            is_double_escaped = true;
-                            in_arg = true;
-                        }
-                        _ => {
-                            current.push(c);
-                            in_arg = true;
-                        }
-                    }
-                }
-            }
-            QuoteState::None => {
-                if is_escaped {
-                    current.push(c);
-                    in_arg = true;
-                    is_escaped = false;
-                } else {
-                    match c {
-                        '\\' => {
-                            is_escaped = true;
-                            in_arg = true;
-                        }
-                        '\'' => {
-                            state = QuoteState::Single;
-                            in_arg = true;
-                        }
-                        '"' => {
-                            state = QuoteState::Double;
-                            in_arg = true;
-                        }
-                        ' ' | '\t' | '\r' | '\n' => {
-                            if in_arg {
-                                args.push(std::mem::take(&mut current));
-                                in_arg = false;
-                            }
-                        }
-                        _ => {
-                            current.push(c);
-                            in_arg = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if in_arg {
-        args.push(current);
-    }
-
-    args
-}
+use std::process::{Child, Command, Stdio};
 
 struct Job {
     job_number: u32,
-    child: std::process::Child,
+    child: Child,
     command_str: String,
     status: String,
 }
 
-fn automatic_prompt_reap(background_jobs: &mut Vec<Job>) {
-    let mut indices_to_remove = Vec::new();
+struct JobManager {
+    jobs: Vec<Job>,
+}
 
-    for (index, job) in background_jobs.iter_mut().enumerate() {
-        if let Ok(Some(_status)) = job.child.try_wait() {
-            job.status = "Done".to_string();
-            indices_to_remove.push(index);
-        }
+impl JobManager {
+    fn new() -> Self {
+        Self { jobs: Vec::new() }
     }
 
-    if !indices_to_remove.is_empty() {
-        let total_jobs = background_jobs.len();
-        for &index in &indices_to_remove {
-            let job = &background_jobs[index];
-            let marker = if index == total_jobs - 1 {
-                '+'
-            } else if index == total_jobs - 2 {
-                '-'
-            } else {
-                ' '
-            };
+    fn reap(&mut self) {
+        let mut to_remove = Vec::new();
+        for (i, job) in self.jobs.iter_mut().enumerate() {
+            if let Ok(Some(_)) = job.child.try_wait() {
+                job.status = "Done".to_string();
+                to_remove.push(i);
+            }
+        }
+
+        let total = self.jobs.len();
+        for &i in &to_remove {
+            let job = &self.jobs[i];
+            let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
             let suffix = if job.status == "Running" { " &" } else { "" };
-            println!(
-                "[{}]{}  {:<24}{}{}",
-                job.job_number, marker, job.status, job.command_str, suffix
-            );
+            println!("[{}]{}  {:<24}{}{}", job.job_number, marker, job.status, job.command_str, suffix);
+        }
+
+        for &i in to_remove.iter().rev() {
+            self.jobs.remove(i);
         }
     }
 
-    for &index in indices_to_remove.iter().rev() {
-        background_jobs.remove(index);
+    fn add(&mut self, child: Child, command_str: String) {
+        let job_number = self.jobs.iter().map(|j| j.job_number).max().unwrap_or(0) + 1;
+        println!("[{}] {}", job_number, child.id());
+        self.jobs.push(Job {
+            job_number,
+            child,
+            command_str,
+            status: "Running".to_string(),
+        });
     }
 }
 
-fn main() {
+fn find_in_path(command: &str) -> Option<PathBuf> {
+    env::var_os("PATH")?.to_string_lossy().split(':').find_map(|dir| {
+        let path = PathBuf::from(dir).join(command);
+        (path.is_file() && path.metadata().ok()?.permissions().mode() & 0o111 != 0).then_some(path)
+    })
+}
+
+#[derive(PartialEq)]
+enum Quote { None, Single, Double }
+
+fn parse_arguments(input: &str) -> Vec<String> {
+    let (mut args, mut current) = (Vec::new(), String::new());
+    let (mut state, mut in_arg, mut esc, mut d_esc) = (Quote::None, false, false, false);
+
+    for c in input.chars() {
+        match state {
+            Quote::Single => {
+                if c == '\'' { state = Quote::None; } else { current.push(c); }
+                in_arg = true;
+            }
+            Quote::Double => {
+                if d_esc {
+                    if !matches!(c, '"' | '\\' | '$' | '`' | '\n') { current.push('\\'); }
+                    current.push(c); d_esc = false;
+                } else if c == '"' { state = Quote::None; }
+                else if c == '\\' { d_esc = true; }
+                else { current.push(c); }
+                in_arg = true;
+            }
+            Quote::None => {
+                if esc { current.push(c); esc = false; in_arg = true; }
+                else {
+                    match c {
+                        '\\' => { esc = true; in_arg = true; }
+                        '\'' => { state = Quote::Single; in_arg = true; }
+                        '"' => { state = Quote::Double; in_arg = true; }
+                        ' ' | '\t' | '\r' | '\n' => if in_arg { args.push(std::mem::take(&mut current)); in_arg = false; }
+                        _ => { current.push(c); in_arg = true; }
+                    }
+                }
+            }
+        }
+    }
+    if in_arg { args.push(current); }
+    args
+}
+
+struct Redirections {
+    stdout: Option<(String, bool)>,
+    stderr: Option<(String, bool)>,
+}
+
+impl Redirections {
+    fn extract(args: &mut Vec<String>) -> Self {
+        let pop_redir = |args: &mut Vec<String>, tokens: &[&str]| -> Option<String> {
+            let pos = args.iter().position(|x| tokens.contains(&x.as_str()))?;
+            if pos + 1 < args.len() {
+                let file = args.remove(pos + 1);
+                args.remove(pos);
+                Some(file)
+            } else {
+                eprintln!("syntax error near unexpected token `newline'");
+                None
+            }
+        };
+
+        Self {
+            stdout: pop_redir(args, &[">>", "1>>"]).map(|f| (f, true))
+                .or_else(|| pop_redir(args, &[">", "1>"]).map(|f| (f, false))),
+            stderr: pop_redir(args, &["2>>"]).map(|f| (f, true))
+                .or_else(|| pop_redir(args, &["2>"]).map(|f| (f, false))),
+        }
+    }
+
+    fn open_stdout(&self) -> io::Result<Stdio> {
+        self.stdout.as_ref().map_or(Ok(Stdio::inherit()), |(path, append)| {
+            OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(path).map(Stdio::from)
+        })
+    }
+
+    fn open_stderr(&self) -> io::Result<Stdio> {
+        self.stderr.as_ref().map_or(Ok(Stdio::inherit()), |(path, append)| {
+            OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(path).map(Stdio::from)
+        })
+    }
+}
+
+fn execute_builtin(cmd: &str, args: &[String], mut out: Box<dyn Write>, mut err: Box<dyn Write>, jobs: &mut JobManager) -> bool {
     let builtins = ["exit", "echo", "type", "pwd", "cd", "jobs"];
-    let mut background_jobs: Vec<Job> = Vec::new();
+    if !builtins.contains(&cmd) { return false; }
+
+    match cmd {
+        "exit" => std::process::exit(0),
+        "echo" => { let _ = writeln!(out, "{}", args.join(" ")); }
+        "pwd" => {
+            if let Ok(path) = env::current_dir() { let _ = writeln!(out, "{}", path.display()); }
+        }
+        "type" => {
+            if let Some(arg) = args.first() {
+                let msg = if builtins.contains(&arg.as_str()) { format!("{} is a shell builtin", arg) }
+                          else if let Some(p) = find_in_path(arg) { format!("{} is {}", arg, p.display()) }
+                          else { format!("{}: not found", arg) };
+                let _ = writeln!(out, "{}", msg);
+            }
+        }
+        "cd" => {
+            let target = args.first().map(String::as_str).unwrap_or("~");
+            let path = if target == "~" { PathBuf::from(env::var("HOME").unwrap_or_default()) } else { PathBuf::from(target) };
+            if env::set_current_dir(&path).is_err() { let _ = writeln!(err, "cd: {}: No such file or directory", target); }
+        }
+        "jobs" => {
+            jobs.reap();
+            for (i, job) in jobs.jobs.iter().enumerate() {
+                let total = jobs.jobs.len();
+                let marker = if i == total - 1 { '+' } else if i == total - 2 { '-' } else { ' ' };
+                let suffix = if job.status == "Running" { " &" } else { "" };
+                let _ = writeln!(out, "[{}]{}  {:<24}{}{}", job.job_number, marker, job.status, job.command_str, suffix);
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn run_pipeline(mut commands: Vec<Vec<String>>) {
+    let mut children = Vec::new();
+    let mut prev_stdout = None;
+    let num_cmds = commands.len();
+
+    for (i, mut args) in commands.into_iter().enumerate() {
+        let cmd = args.remove(0);
+        if let Some(path) = find_in_path(&cmd) {
+            let mut process = Command::new(path);
+            process.args(&args)
+                .stdin(prev_stdout.take().unwrap_or_else(Stdio::inherit))
+                .stdout(if i < num_cmds - 1 { Stdio::piped() } else { Stdio::inherit() });
+
+            match process.spawn() {
+                Ok(mut child) => {
+                    if let Some(stdout) = child.stdout.take() { prev_stdout = Some(Stdio::from(stdout)); }
+                    children.push(child);
+                }
+                Err(e) => { eprintln!("Error spawning {}: {}", cmd, e); break; }
+            }
+        } else {
+            eprintln!("{}: command not found", cmd);
+            break;
+        }
+    }
+    for mut child in children { let _ = child.wait(); }
+}
+
+fn main() {
+    let mut jobs = JobManager::new();
 
     loop {
-        automatic_prompt_reap(&mut background_jobs);
-
+        jobs.reap();
         print!("$ ");
         let _ = io::stdout().flush();
 
         let mut input = String::new();
-        match io::stdin().read_line(&mut input) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => continue,
-        }
+        if io::stdin().read_line(&mut input).unwrap_or(0) == 0 { break; }
 
-        let raw_input_trimmed = input.trim().to_string();
+        let mut args = parse_arguments(input.trim());
+        if args.is_empty() { continue; }
 
-        let mut args = parse_arguments(&raw_input_trimmed);
-        if args.is_empty() {
+        let is_bg = if args.last().map(String::as_str) == Some("&") { args.pop(); true } else { false };
+        if args.is_empty() { continue; }
+
+
+        if args.contains(&"|".to_string()) {
+            let cmds: Vec<Vec<String>> = args.split(|x| x == "|").map(|s| s.to_vec()).collect();
+            run_pipeline(cmds);
             continue;
         }
 
-        let mut is_background = false;
-        if args.last().map(|s| s.as_str()) == Some("&") {
-            is_background = true;
-            args.pop();
-        }
+        let cmd_str = args.join(" ");
+        let redirs = Redirections::extract(&mut args);
+        let cmd = args.remove(0);
 
-        if args.is_empty() {
-            continue;
-        }
+        let out_writer: Box<dyn Write> = redirs.stdout.as_ref()
+            .map_or(Box::new(io::stdout()), |(p, append)| Box::new(OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p).unwrap()));
+        let err_writer: Box<dyn Write> = redirs.stderr.as_ref()
+            .map_or(Box::new(io::stderr()), |(p, append)| Box::new(OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p).unwrap()));
 
-        let mut redirect_stdout_file = None;
-        let mut redirect_stderr_file = None;
-        let mut append_stdout = false;
-        let mut append_stderr = false;
+        if execute_builtin(&cmd, &args, out_writer, err_writer, &mut jobs) { continue; }
 
-        if let Some(pos) = args.iter().position(|x| x == ">>" || x == "1>>") {
-            if pos + 1 < args.len() {
-                redirect_stdout_file = Some(args.remove(pos + 1));
-                args.remove(pos);
-                append_stdout = true;
+        if let Some(path) = find_in_path(&cmd) {
+            let mut process = Command::new(path);
+            process.args(&args)
+                .stdout(redirs.open_stdout().unwrap_or_else(|_| Stdio::inherit()))
+                .stderr(redirs.open_stderr().unwrap_or_else(|_| Stdio::inherit()));
+
+            if is_bg {
+                if let Ok(child) = process.spawn() { jobs.add(child, cmd_str); }
             } else {
-                eprintln!("syntax error near unexpected token `newline'");
-                continue;
-            }
-        }
-
-        if !append_stdout {
-            if let Some(pos) = args.iter().position(|x| x == ">" || x == "1>") {
-                if pos + 1 < args.len() {
-                    redirect_stdout_file = Some(args.remove(pos + 1));
-                    args.remove(pos);
-                } else {
-                    eprintln!("syntax error near unexpected token `newline'");
-                    continue;
-                }
-            }
-        }
-
-        if let Some(pos) = args.iter().position(|x| x == "2>>") {
-            if pos + 1 < args.len() {
-                redirect_stderr_file = Some(args.remove(pos + 1));
-                args.remove(pos);
-                append_stderr = true;
-            } else {
-                eprintln!("syntax error near unexpected token `newline'");
-                continue;
-            }
-        }
-
-        if !append_stderr {
-            if let Some(pos) = args.iter().position(|x| x == "2>") {
-                if pos + 1 < args.len() {
-                    redirect_stderr_file = Some(args.remove(pos + 1));
-                    args.remove(pos);
-                } else {
-                    eprintln!("syntax error near unexpected token `newline'");
-                    continue;
-                }
-            }
-        }
-
-        if args.is_empty() {
-            continue;
-        }
-
-        let open_stdout_file = |path: &str| {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(append_stdout)
-                .truncate(!append_stdout)
-                .open(path)
-        };
-
-        let open_stderr_file = |path: &str| {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(append_stderr)
-                .truncate(!append_stderr)
-                .open(path)
-        };
-
-        if args.iter().any(|x| x == "|") {
-            let mut commands: Vec<Vec<String>> = Vec::new();
-            let mut current_cmd = Vec::new();
-
-            for arg in args {
-                if arg == "|" {
-                    if current_cmd.is_empty() {
-                        eprintln!("syntax error near unexpected token `|'");
-                        break;
-                    }
-                    commands.push(std::mem::take(&mut current_cmd));
-                } else {
-                    current_cmd.push(arg);
-                }
-            }
-            if !current_cmd.is_empty() {
-                commands.push(current_cmd);
-            }
-
-            if commands.is_empty() {
-                continue;
-            }
-
-            let mut children = Vec::new();
-            let mut previous_stdout: Option<Stdio> = None;
-            let mut builtin_input_buffer: Option<Vec<u8>> = None;
-
-            let num_cmds = commands.len();
-            let mut pipeline_failed = false;
-
-            for (i, cmd_args) in commands.into_iter().enumerate() {
-                let command = &cmd_args[0];
-                let cmd_slice = &cmd_args[1..];
-
-                if builtins.contains(&command.as_str()) {
-                    let mut output_buffer = Vec::new();
-                    match command.as_str() {
-                        "echo" => {
-                            let _ = writeln!(output_buffer, "{}", cmd_slice.join(" "));
-                        }
-                        "pwd" => {
-                            if let Ok(path) = env::current_dir() {
-                                let _ = writeln!(output_buffer, "{}", path.display());
-                            }
-                        }
-                        "type" => {
-                            if let Some(cmd_to_check) = cmd_slice.first() {
-                                let msg = if builtins.contains(&cmd_to_check.as_str()) {
-                                    format!("{} is a shell builtin", cmd_to_check)
-                                } else if let Some(path) = find_in_path(cmd_to_check) {
-                                    format!("{} is {}", cmd_to_check, path.display())
-                                } else {
-                                    format!("{}: not found", cmd_to_check)
-                                };
-                                let _ = writeln!(output_buffer, "{}", msg);
-                            }
-                        }
-                        _ => {}
-                    }
-
-                    if i < num_cmds - 1 {
-                        builtin_input_buffer = Some(output_buffer);
-                    } else {
-                        let mut final_writer: Box<dyn Write> = match &redirect_stdout_file {
-                            Some(path) => match open_stdout_file(path) {
-                                Ok(file) => Box::new(file),
-                                Err(_) => Box::new(io::stdout()),
-                            },
-                            None => Box::new(io::stdout()),
-                        };
-                        let _ = final_writer.write_all(&output_buffer);
-                    }
-                    continue;
-                }
-
-                if let Some(path) = find_in_path(command) {
-                    let mut cmd = Command::new(path);
-                    cmd.arg0(command).args(cmd_slice);
-
-                    if let Some(buffer) = builtin_input_buffer.take() {
-                        cmd.stdin(Stdio::piped());
-                        builtin_input_buffer = Some(buffer);
-                    } else if let Some(prev_out) = previous_stdout.take() {
-                        cmd.stdin(prev_out);
-                    } else {
-                        cmd.stdin(Stdio::inherit());
-                    }
-
-                    if i < num_cmds - 1 {
-                        cmd.stdout(Stdio::piped());
-                    } else {
-                        if let Some(ref file_path) = redirect_stdout_file {
-                            if let Ok(file) = open_stdout_file(file_path) {
-                                cmd.stdout(Stdio::from(file));
-                            }
-                        } else {
-                            cmd.stdout(Stdio::inherit());
-                        }
-                    }
-
-                    // Setup Stderr
-                    if let Some(ref file_path) = redirect_stderr_file {
-                        if let Ok(file) = open_stderr_file(file_path) {
-                            cmd.stderr(Stdio::from(file));
-                        }
-                    }
-
-                    match cmd.spawn() {
-                        Ok(mut child) => {
-                            if let Some(buffer) = builtin_input_buffer.take() {
-                                if let Some(mut stdin) = child.stdin.take() {
-                                    let _ = stdin.write_all(&buffer);
-                                }
-                            }
-
-                            if i < num_cmds - 1 {
-                                if let Some(stdout) = child.stdout.take() {
-                                    previous_stdout = Some(Stdio::from(stdout));
-                                }
-                            }
-                            children.push(child);
-                        }
-                        Err(e) => {
-                            eprintln!("Error spawning {}: {}", command, e);
-                            pipeline_failed = true;
-                            break;
-                        }
-                    }
-                } else {
-                    eprintln!("{}: command not found", command);
-                    pipeline_failed = true;
-                    break;
-                }
-            }
-
-            if !pipeline_failed {
-                for mut child in children {
-                    let _ = child.wait();
-                }
+                if let Ok(mut child) = process.spawn() { let _ = child.wait(); }
             }
         } else {
-            let command = &args[0];
-            let cmd_args = &args[1..];
-
-            let mut stdout_writer: Box<dyn Write> = match &redirect_stdout_file {
-                Some(path) => match open_stdout_file(path) {
-                    Ok(file) => Box::new(file),
-                    Err(e) => {
-                        eprintln!("{}: {}", path, e);
-                        continue;
-                    }
-                },
-                None => Box::new(io::stdout()),
-            };
-
-            let mut stderr_writer: Box<dyn Write> = match &redirect_stderr_file {
-                Some(path) => match open_stderr_file(path) {
-                    Ok(file) => Box::new(file),
-                    Err(e) => {
-                        eprintln!("{}: {}", path, e);
-                        continue;
-                    }
-                },
-                None => Box::new(io::stderr()),
-            };
-
-            match command.as_str() {
-                "exit" => {
-                    std::process::exit(0);
-                }
-                "echo" => {
-                    if let Err(e) = writeln!(stdout_writer, "{}", cmd_args.join(" ")) {
-                        let _ = writeln!(stderr_writer, "echo: write error: {}", e);
-                    }
-                }
-                "pwd" => match env::current_dir() {
-                    Ok(path) => {
-                        if let Err(e) = writeln!(stdout_writer, "{}", path.display()) {
-                            let _ = writeln!(stderr_writer, "pwd: write error: {}", e);
-                        }
-                    }
-                    Err(e) => {
-                        let _ = writeln!(stderr_writer, "pwd: error: {}", e);
-                    }
-                },
-                "type" => {
-                    if let Some(cmd_to_check) = cmd_args.first() {
-                        let msg = if builtins.contains(&cmd_to_check.as_str()) {
-                            format!("{} is a shell builtin", cmd_to_check)
-                        } else if let Some(path) = find_in_path(cmd_to_check) {
-                            format!("{} is {}", cmd_to_check, path.display())
-                        } else {
-                            format!("{}: not found", cmd_to_check)
-                        };
-
-                        if let Err(e) = writeln!(stdout_writer, "{}", msg) {
-                            let _ = writeln!(stderr_writer, "type: write error: {}", e);
-                        }
-                    } else {
-                        let _ = writeln!(stderr_writer, "type: missing argument");
-                    }
-                }
-                "cd" => {
-                    let target_dir = cmd_args.first().map(|s| s.as_str()).unwrap_or("~");
-
-                    let resolved_path = if target_dir == "~" {
-                        match env::var_os("HOME") {
-                            Some(home_path) => PathBuf::from(home_path),
-                            None => {
-                                let _ = writeln!(stderr_writer, "cd: HOME directory not set");
-                                continue;
-                            }
-                        }
-                    } else {
-                        PathBuf::from(target_dir)
-                    };
-
-                    if let Err(_) = env::set_current_dir(&resolved_path) {
-                        let _ = writeln!(
-                            stderr_writer,
-                            "cd: {}: No such file or directory",
-                            target_dir
-                        );
-                    }
-                }
-                "jobs" => {
-                    let mut indices_to_remove = Vec::new();
-
-                    for (index, job) in background_jobs.iter_mut().enumerate() {
-                        if let Ok(Some(_status)) = job.child.try_wait() {
-                            job.status = "Done".to_string();
-                            indices_to_remove.push(index);
-                        }
-                    }
-
-                    let total_jobs = background_jobs.len();
-                    for (index, job) in background_jobs.iter().enumerate() {
-                        let marker = if index == total_jobs - 1 {
-                            '+'
-                        } else if index == total_jobs - 2 {
-                            '-'
-                        } else {
-                            ' '
-                        };
-
-                        let suffix = if job.status == "Running" { " &" } else { "" };
-
-                        if let Err(e) = writeln!(
-                            stdout_writer,
-                            "[{}]{}  {:<24}{}{}",
-                            job.job_number, marker, job.status, job.command_str, suffix
-                        ) {
-                            let _ = writeln!(stderr_writer, "jobs: write error: {}", e);
-                        }
-                    }
-
-                    for &index in indices_to_remove.iter().rev() {
-                        background_jobs.remove(index);
-                    }
-                }
-                _ => {
-                    if let Some(path) = find_in_path(command) {
-                        let mut child = Command::new(path);
-                        child.arg0(command);
-                        child.args(cmd_args);
-
-                        if let Some(ref file_path) = redirect_stdout_file {
-                            match open_stdout_file(file_path) {
-                                Ok(file) => {
-                                    child.stdout(Stdio::from(file));
-                                }
-                                Err(e) => {
-                                    let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
-                                    continue;
-                                }
-                            }
-                        }
-
-                        if let Some(ref file_path) = redirect_stderr_file {
-                            match open_stderr_file(file_path) {
-                                Ok(file) => {
-                                    child.stderr(Stdio::from(file));
-                                }
-                                Err(e) => {
-                                    let _ = writeln!(stderr_writer, "{}: {}", file_path, e);
-                                    continue;
-                                }
-                            }
-                        }
-
-                        if is_background {
-                            let assigned_job_number = if background_jobs.is_empty() {
-                                1
-                            } else {
-                                background_jobs
-                                    .iter()
-                                    .map(|j| j.job_number)
-                                    .max()
-                                    .unwrap_or(0)
-                                    + 1
-                            };
-                            match child.spawn() {
-                                Ok(process) => {
-                                    println!("[{}] {}", assigned_job_number, process.id());
-
-                                    let clean_command_str = args.join(" ");
-
-                                    background_jobs.push(Job {
-                                        job_number: assigned_job_number,
-                                        child: process,
-                                        command_str: clean_command_str,
-                                        status: "Running".to_string(),
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = writeln!(stderr_writer, "Error background: {}", e);
-                                }
-                            }
-                        } else {
-                            if let Err(e) = child.status() {
-                                let _ = writeln!(stderr_writer, "Error executing: {}", e);
-                            }
-                        }
-                    } else {
-                        let _ = writeln!(stdout_writer, "{}: command not found", command);
-                    }
-                }
-            }
+            eprintln!("{}: command not found", cmd);
         }
     }
 }
