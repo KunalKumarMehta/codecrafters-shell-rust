@@ -1,3 +1,7 @@
+> Status: Archived SST coursework. This repository is retained as a historical
+reference to a CodeCrafters shell exercise, not presented as a current flagship
+project.
+
 [![progress-banner](https://backend.codecrafters.io/progress/shell/b935aab5-7468-4bcc-bf73-9da3bf8cc8fd)](https://app.codecrafters.io/users/KunalKumarMehta?r=2qF)
 
 This is a starting point for Rust solutions to the
